@@ -54,6 +54,11 @@ function createApp({ dbFile = ':memory:', sessionSecret, bootstrapAdmin, tz = 'E
     next();
   });
 
+  app.get('/healthz', (_req, res) => {
+    db.prepare('SELECT 1').get();
+    res.type('text/plain').send('ok');
+  });
+
   // ---------- sessions ----------
   const sign = (v) => crypto.createHmac('sha256', secret).update(v).digest('base64url');
   const issueToken = (u) => {

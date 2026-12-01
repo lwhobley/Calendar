@@ -1,0 +1,23 @@
+# Render Blueprint: New → Blueprint → pick this repo. A persistent disk needs a paid instance type.
+services:
+  - type: web
+    name: enish-calendar
+    runtime: docker
+    plan: starter
+    region: frankfurt
+    healthCheckPath: /healthz
+    disk:
+      name: calendar-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: CALENDAR_TZ
+        value: Europe/London
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ADMIN_NAME
+        sync: false

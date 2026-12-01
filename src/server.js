@@ -16,7 +16,9 @@ const app = createApp({
   tz: process.env.CALENDAR_TZ || 'Europe/London',
   calName: process.env.CALENDAR_NAME || 'Enish Events',
 });
-if (process.env.TRUST_PROXY) app.set('trust proxy', process.env.TRUST_PROXY);
+// Number of reverse proxies in front of the app (e.g. 1 on Fly/Render), 'true', or a list of proxy IPs.
+const tp = process.env.TRUST_PROXY;
+if (tp) app.set('trust proxy', /^\d+$/.test(tp) ? Number(tp) : tp === 'true' ? true : tp);
 
 const { n } = app.locals.db.prepare('SELECT COUNT(*) AS n FROM users').get();
 if (n === 0) {
