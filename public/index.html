@@ -18,6 +18,16 @@
       <button class="btn primary block" type="submit">Sign in</button>
       <p class="muted small">Need access? Ask an admin to create an account for you.</p>
     </form>
+    <form id="setup-form" class="signin-card" hidden>
+      <span class="logo" aria-hidden="true">E</span>
+      <h1>Welcome</h1>
+      <p class="muted">No accounts exist yet. Create the first admin account. You can add the other managers afterwards.</p>
+      <label>Your name<input name="name" autocomplete="name" required maxlength="120"></label>
+      <label>Email<input name="email" type="email" autocomplete="username" required></label>
+      <label>Password (10+ characters)<input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
+      <p class="form-error" id="setup-error" role="alert"></p>
+      <button class="btn primary block" type="submit">Create admin account</button>
+    </form>
   </section>
 
   <div id="app" hidden>

@@ -1,0 +1,23 @@
+# Cloudflare Workers (free plan) + D1. Deployed automatically from GitHub via Workers Builds,
+# or manually with `npx wrangler deploy`.
+name = "enish-calendar"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[assets]
+directory = "./public"
+html_handling = "auto-trailing-slash"
+not_found_handling = "none"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "enish-calendar"
+database_id = "8105bb65-db68-4b79-bca4-9c4418ca6213"
+
+[vars]
+CALENDAR_TZ = "Europe/London"
+CALENDAR_NAME = "Enish Events"
+
+[observability]
+enabled = true

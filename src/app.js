@@ -1,13 +1,11 @@
-'use strict';
-const crypto = require('node:crypto');
-const path = require('node:path');
-const express = require('express');
-const { openDb } = require('./db');
-const { expand, overlaps } = require('./recurrence');
-const { toIcs } = require('./ics');
-const { hashPassword, verifyPassword, DUMMY_HASH, newFeedToken, validatePassword } = require('./auth');
+import { Hono } from 'hono';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import { expand, overlaps } from './recurrence.js';
+import { toIcs } from './ics.js';
+import { SCHEMA } from './schema.js';
+import { hashPassword, verifyPassword, hmacSigner, randomToken, safeEqual, validatePassword } from './crypto.js';
 
-const CATEGORIES = ['live-music', 'dj-night', 'brunch', 'dining', 'private-hire', 'sports', 'cultural', 'staff', 'other'];
+export const CATEGORIES = ['live-music', 'dj-night', 'brunch', 'dining', 'private-hire', 'sports', 'cultural', 'staff', 'other'];
 const STATUSES = ['confirmed', 'tentative', 'cancelled'];
 const RECURRENCES = ['none', 'weekly', 'monthly'];
 const ROLES = ['admin', 'manager'];
@@ -26,153 +24,220 @@ class HttpError extends Error {
 }
 
 /**
+ * Build the app around an async DB adapter (see db-adapters.js).
  * @param {object} opts
- * @param {string} [opts.dbFile]
- * @param {string} [opts.sessionSecret]  HMAC key for session cookies (set in production so restarts don't sign everyone out)
- * @param {{email:string,name?:string,password:string}} [opts.bootstrapAdmin]  created only when there are no users yet
+ * @param {object} opts.db
+ * @param {string} [opts.sessionSecret]  if omitted, one is generated once and kept in the database
+ * @param {{email:string,name?:string,password:string}} [opts.bootstrapAdmin]  only used while there are no users
+ * @param {boolean} [opts.trustProxy]  honour X-Forwarded-Proto when deciding whether cookies are Secure
  */
-function createApp({ dbFile = ':memory:', sessionSecret, bootstrapAdmin, tz = 'Europe/London', calName = 'Enish Events' } = {}) {
-  const db = openDb(dbFile);
-  const secret = sessionSecret || crypto.randomBytes(32).toString('hex');
+export function createApp({ db, sessionSecret, bootstrapAdmin, tz = 'Europe/London', calName = 'Enish Events', trustProxy = false }) {
+  // ---------- one-time initialisation (per process / Worker isolate) ----------
+  let ready;
+  let sign;
+  const init = async () => {
+    await db.batch(SCHEMA);
+    if (!(await db.get('SELECT 1 AS x FROM venues LIMIT 1'))) {
+      await db.run("INSERT OR IGNORE INTO venues (name, color) VALUES ('Enish', '#c8102e')");
+    }
+    let secret = sessionSecret;
+    if (!secret) {
+      await db.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('session_secret', ?)", [randomToken(32)]);
+      secret = (await db.get("SELECT value FROM settings WHERE key = 'session_secret'")).value;
+    }
+    sign = await hmacSigner(secret);
+    if (bootstrapAdmin && (await userCount()) === 0) {
+      const err = validatePassword(bootstrapAdmin.password) || (EMAIL_RE.test(bootstrapAdmin.email.trim()) ? null : 'ADMIN_EMAIL is not a valid email');
+      if (err) throw new Error(`Cannot create first admin: ${err}`);
+      await createUser({ email: bootstrapAdmin.email.trim(), name: bootstrapAdmin.name || 'Admin', role: 'admin', password: bootstrapAdmin.password });
+    }
+  };
+  const ensureReady = () => (ready ??= init().catch((e) => { ready = undefined; throw e; }));
 
-  const userCount = () => db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
-  if (userCount() === 0 && bootstrapAdmin) {
-    const err = validatePassword(bootstrapAdmin.password) || (EMAIL_RE.test(bootstrapAdmin.email.trim()) ? null : 'ADMIN_EMAIL is not a valid email');
-    if (err) throw new Error(`Cannot create first admin: ${err}`);
-    db.prepare('INSERT INTO users (email, name, role, password_hash, feed_token) VALUES (?, ?, ?, ?, ?)').run(
-      bootstrapAdmin.email.trim(), bootstrapAdmin.name || 'Admin', 'admin', hashPassword(bootstrapAdmin.password), newFeedToken()
-    );
-  }
+  const userCount = async () => (await db.get('SELECT COUNT(*) AS n FROM users')).n;
+  const adminCount = async () => (await db.get("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'")).n;
+  const createUser = async ({ email, name, role, password }) => {
+    const r = await db.run('INSERT INTO users (email, name, role, password_hash, feed_token) VALUES (?, ?, ?, ?, ?)', [
+      email, name.slice(0, 120), role, await hashPassword(password), randomToken(),
+    ]);
+    return r.lastId;
+  };
 
-  const app = express();
-  app.disable('x-powered-by');
-  app.use(express.json({ limit: '100kb' }));
-  app.use((_req, res, next) => {
-    res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'same-origin');
-    next();
+  const app = new Hono();
+
+  app.use('*', async (c, next) => {
+    await ensureReady();
+    await next();
+    c.header('X-Frame-Options', 'DENY');
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Referrer-Policy', 'same-origin');
   });
 
-  app.get('/healthz', (_req, res) => {
-    db.prepare('SELECT 1').get();
-    res.type('text/plain').send('ok');
+  app.onError((err, c) => {
+    const status = err.status || 500;
+    if (status >= 500) console.error(err);
+    return c.json({ error: status >= 500 ? 'Internal server error' : err.message }, status);
+  });
+
+  const body = async (c) => {
+    try {
+      return (await c.req.json()) ?? {};
+    } catch {
+      throw new HttpError(400, 'Invalid JSON body');
+    }
+  };
+
+  app.get('/healthz', async (c) => {
+    await db.get('SELECT 1 AS ok');
+    return c.text('ok');
   });
 
   // ---------- sessions ----------
-  const sign = (v) => crypto.createHmac('sha256', secret).update(v).digest('base64url');
-  const issueToken = (u) => {
+  const isHttps = (c) =>
+    new URL(c.req.url).protocol === 'https:' || (trustProxy && c.req.header('x-forwarded-proto') === 'https');
+  const issueToken = async (u) => {
     const payload = `${u.id}.${u.session_ver}.${Date.now() + SESSION_HOURS * 3600e3}`;
-    return `${payload}.${sign(payload)}`;
+    return `${payload}.${await sign(payload)}`;
   };
-  const readCookie = (req, name) => {
-    const m = (req.headers.cookie || '').split(/;\s*/).find((c) => c.startsWith(`${name}=`));
-    return m ? decodeURIComponent(m.slice(name.length + 1)) : null;
-  };
-  const sigOk = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+  const setSession = async (c, u) =>
+    setCookie(c, COOKIE, await issueToken(u), {
+      path: '/', httpOnly: true, sameSite: 'Strict', secure: isHttps(c), maxAge: SESSION_HOURS * 3600,
+    });
   const publicUser = (u) => u && { id: u.id, email: u.email, name: u.name, role: u.role };
 
-  function currentUser(req) {
-    const tok = readCookie(req, COOKIE);
-    if (!tok) return null;
-    const parts = tok.split('.');
+  async function currentUser(c) {
+    const tok = getCookie(c, COOKIE);
+    const parts = tok ? tok.split('.') : [];
     if (parts.length !== 4) return null;
     const [uid, ver, exp, sig] = parts;
-    if (!sigOk(sig, sign(`${uid}.${ver}.${exp}`)) || Number(exp) < Date.now()) return null;
-    const u = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(uid));
+    if (!safeEqual(sig, await sign(`${uid}.${ver}.${exp}`)) || Number(exp) < Date.now()) return null;
+    const u = await db.get('SELECT * FROM users WHERE id = ?', [Number(uid)]);
     return u && String(u.session_ver) === ver ? u : null;
   }
 
-  const requireUser = (req, _res, next) => {
-    req.user = currentUser(req);
-    next(req.user ? undefined : new HttpError(401, 'Please sign in'));
-  };
-  const requireAdmin = (req, _res, next) =>
-    next(req.user?.role === 'admin' ? undefined : new HttpError(403, 'Only admins can manage staff accounts'));
-
   // State-changing requests must carry a custom header, which other sites can't send without a
   // CORS preflight we never grant (defence in depth on top of SameSite=Strict cookies).
-  const sameOrigin = (req, _res, next) => {
-    if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
-    next(req.get('X-Requested-With') ? undefined : new HttpError(403, 'Missing X-Requested-With header'));
-  };
-  app.use('/api', sameOrigin);
+  app.use('/api/*', async (c, next) => {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && !c.req.header('X-Requested-With')) {
+      throw new HttpError(403, 'Missing X-Requested-With header');
+    }
+    await next();
+  });
 
-  const setSession = (req, res, token, maxAge) =>
-    res.setHeader('Set-Cookie', `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${req.secure ? '; Secure' : ''}`);
-
-  // Simple per-IP throttle on login.
-  const attempts = new Map();
-  app.post('/api/login', (req, res) => {
-    const a = attempts.get(req.ip) || { n: 0, until: 0 };
-    if (a.until > Date.now()) throw new HttpError(429, 'Too many attempts — try again in a minute');
-    const email = String(req.body?.email ?? '').trim();
-    const password = String(req.body?.password ?? '');
-    const u = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
-    const ok = verifyPassword(password, u ? u.password_hash : DUMMY_HASH) && !!u;
+  // Brute-force throttle, stored in the DB so it holds across Worker isolates: 5 misses -> 1 minute lock per email.
+  app.post('/api/login', async (c) => {
+    const b = await body(c);
+    const email = String(b.email ?? '').trim();
+    const key = `login:${email.toLowerCase()}`;
+    const a = await db.get('SELECT n, until FROM login_attempts WHERE key = ?', [key]);
+    if (a && a.until > Date.now()) throw new HttpError(429, 'Too many attempts — try again in a minute');
+    const u = await db.get('SELECT * FROM users WHERE email = ?', [email]);
+    // Hash even for unknown emails so response time doesn't reveal which accounts exist.
+    const ok = (await verifyPassword(String(b.password ?? ''), u ? u.password_hash : 'pbkdf2$30000$AAAAAAAAAAAAAAAAAAAAAA$x')) && !!u;
     if (!ok) {
-      a.n += 1;
-      if (a.n >= 5) Object.assign(a, { n: 0, until: Date.now() + 60e3 });
-      attempts.set(req.ip, a);
+      const n = (a?.n ?? 0) + 1;
+      await db.run(
+        'INSERT INTO login_attempts (key, n, until) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET n = excluded.n, until = excluded.until',
+        [key, n >= 5 ? 0 : n, n >= 5 ? Date.now() + 60e3 : 0]
+      );
       throw new HttpError(401, 'Incorrect email or password');
     }
-    attempts.delete(req.ip);
-    setSession(req, res, issueToken(u), SESSION_HOURS * 3600);
-    res.json({ user: publicUser(u) });
+    if (a) await db.run('DELETE FROM login_attempts WHERE key = ?', [key]);
+    await setSession(c, u);
+    return c.json({ user: publicUser(u) });
   });
 
-  app.post('/api/logout', (req, res) => {
-    setSession(req, res, '', 0);
-    res.json({ ok: true });
+  app.post('/api/logout', (c) => {
+    deleteCookie(c, COOKIE, { path: '/' });
+    return c.json({ ok: true });
   });
 
-  // Unauthenticated: lets the page decide whether to show the sign-in screen.
-  app.get('/api/session', (req, res) => {
-    const u = currentUser(req);
-    res.json({ user: publicUser(u), calName, needsSetup: userCount() === 0 });
+  // Unauthenticated: tells the page whether to show sign-in or first-run setup.
+  app.get('/api/session', async (c) => {
+    const u = await currentUser(c);
+    return c.json({ user: publicUser(u), calName, needsSetup: (await userCount()) === 0 });
   });
 
-  // ---------- private iCal feed (token in URL, so calendar apps can subscribe) ----------
-  app.get('/calendar/:token.ics', (req, res) => {
-    const u = db.prepare('SELECT id FROM users WHERE feed_token = ?').get(String(req.params.token));
+  // First-run setup: creates the first admin. Only works while no accounts exist.
+  app.post('/api/setup', async (c) => {
+    if ((await userCount()) > 0) throw new HttpError(403, 'Setup has already been completed');
+    const b = await body(c);
+    const email = String(b.email ?? '').trim();
+    const name = String(b.name ?? '').trim();
+    if (!EMAIL_RE.test(email)) throw new HttpError(400, 'A valid email is required');
+    if (!name) throw new HttpError(400, 'Name is required');
+    const err = validatePassword(b.password);
+    if (err) throw new HttpError(400, err);
+    try {
+      await createUser({ email, name, role: 'admin', password: b.password });
+    } catch (e) {
+      if (/UNIQUE/i.test(e.message)) throw new HttpError(403, 'Setup has already been completed');
+      throw e;
+    }
+    // Two simultaneous setups: keep only the first account.
+    const first = await db.get('SELECT * FROM users ORDER BY id LIMIT 1');
+    if (first.email.toLowerCase() !== email.toLowerCase()) {
+      await db.run('DELETE FROM users WHERE email = ?', [email]);
+      throw new HttpError(403, 'Setup has already been completed');
+    }
+    await setSession(c, first);
+    return c.json({ user: publicUser(first) }, 201);
+  });
+
+  // ---------- private iCal feed (secret token in the URL so calendar apps can subscribe) ----------
+  app.get('/calendar/:file', async (c) => {
+    const m = /^(.+)\.ics$/.exec(c.req.param('file'));
+    const u = m && (await db.get('SELECT id FROM users WHERE feed_token = ?', [m[1]]));
     if (!u) throw new HttpError(404, 'Not found');
     let sql = `${EVENT_SELECT} WHERE e.status != 'cancelled'`;
     const params = [];
-    if (req.query.venue) { sql += ' AND e.venue_id = ?'; params.push(Number(req.query.venue)); }
+    const venue = c.req.query('venue');
+    if (venue) { sql += ' AND e.venue_id = ?'; params.push(Number(venue)); }
     sql += ' ORDER BY e.start';
-    res.type('text/calendar; charset=utf-8').setHeader('Cache-Control', 'private, max-age=300');
-    res.send(toIcs(db.prepare(sql).all(...params), { calName, tz, host: req.hostname || 'enish.local' }));
+    const ics = toIcs(await db.all(sql, params), { calName, tz, host: new URL(c.req.url).hostname });
+    return c.body(ics, 200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'private, max-age=300' });
   });
 
-  // Everything below requires a signed-in manager.
-  app.use('/api', requireUser);
+  // ---------- everything below requires a signed-in manager ----------
+  const api = new Hono();
+  api.use('*', async (c, next) => {
+    const u = await currentUser(c);
+    if (!u) throw new HttpError(401, 'Please sign in');
+    c.set('user', u);
+    await next();
+  });
+  const requireAdmin = (c) => {
+    if (c.get('user').role !== 'admin') throw new HttpError(403, 'Only admins can manage staff accounts');
+  };
 
-  app.get('/api/config', (req, res) => {
-    res.json({ tz, calName, categories: CATEGORIES, statuses: STATUSES, user: publicUser(req.user), feedToken: req.user.feed_token });
+  api.get('/config', (c) => {
+    const u = c.get('user');
+    return c.json({ tz, calName, categories: CATEGORIES, statuses: STATUSES, user: publicUser(u), feedToken: u.feed_token });
   });
 
   // ---------- own account ----------
-  app.post('/api/me/password', (req, res) => {
-    const { current, next: pw } = req.body || {};
-    if (!verifyPassword(String(current ?? ''), req.user.password_hash)) throw new HttpError(400, 'Current password is incorrect');
+  api.post('/me/password', async (c) => {
+    const me = c.get('user');
+    const { current, next: pw } = await body(c);
+    if (!(await verifyPassword(String(current ?? ''), me.password_hash))) throw new HttpError(400, 'Current password is incorrect');
     const err = validatePassword(pw);
     if (err) throw new HttpError(400, err);
-    db.prepare('UPDATE users SET password_hash = ?, session_ver = session_ver + 1 WHERE id = ?').run(hashPassword(pw), req.user.id);
-    const u = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
-    setSession(req, res, issueToken(u), SESSION_HOURS * 3600); // keep this browser signed in, others are signed out
-    res.json({ ok: true });
+    await db.run('UPDATE users SET password_hash = ?, session_ver = session_ver + 1 WHERE id = ?', [await hashPassword(pw), me.id]);
+    await setSession(c, await db.get('SELECT * FROM users WHERE id = ?', [me.id])); // others get signed out
+    return c.json({ ok: true });
   });
-  app.post('/api/me/feed-token', (req, res) => {
-    const token = newFeedToken();
-    db.prepare('UPDATE users SET feed_token = ? WHERE id = ?').run(token, req.user.id);
-    res.json({ feedToken: token });
+  api.post('/me/feed-token', async (c) => {
+    const token = randomToken();
+    await db.run('UPDATE users SET feed_token = ? WHERE id = ?', [token, c.get('user').id]);
+    return c.json({ feedToken: token });
   });
 
-  // ---------- staff accounts (admin only) ----------
-  const listUsers = () => db.prepare('SELECT id, email, name, role, created_at FROM users ORDER BY name').all();
-  app.get('/api/users', (_req, res) => res.json(listUsers()));
-  app.post('/api/users', requireAdmin, (req, res) => {
-    const b = req.body || {};
+  // ---------- staff accounts ----------
+  const listUsers = () => db.all('SELECT id, email, name, role, created_at FROM users ORDER BY name');
+  api.get('/users', async (c) => c.json(await listUsers()));
+  api.post('/users', async (c) => {
+    requireAdmin(c);
+    const b = await body(c);
     const email = String(b.email ?? '').trim();
     const name = String(b.name ?? '').trim();
     const role = b.role ?? 'manager';
@@ -182,44 +247,46 @@ function createApp({ dbFile = ':memory:', sessionSecret, bootstrapAdmin, tz = 'E
     const err = validatePassword(b.password);
     if (err) throw new HttpError(400, err);
     try {
-      const r = db.prepare('INSERT INTO users (email, name, role, password_hash, feed_token) VALUES (?, ?, ?, ?, ?)')
-        .run(email, name.slice(0, 120), role, hashPassword(b.password), newFeedToken());
-      res.status(201).json(listUsers().find((u) => u.id === Number(r.lastInsertRowid)));
+      const id = await createUser({ email, name, role, password: b.password });
+      return c.json((await listUsers()).find((u) => u.id === id), 201);
     } catch (e) {
-      if (/UNIQUE/.test(e.message)) throw new HttpError(409, 'Someone with that email already has an account');
+      if (/UNIQUE/i.test(e.message)) throw new HttpError(409, 'Someone with that email already has an account');
       throw e;
     }
   });
-  app.put('/api/users/:id', requireAdmin, (req, res) => {
-    const id = Number(req.params.id);
-    const u = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  api.put('/users/:id', async (c) => {
+    requireAdmin(c);
+    const id = Number(c.req.param('id'));
+    const u = await db.get('SELECT * FROM users WHERE id = ?', [id]);
     if (!u) throw new HttpError(404, 'User not found');
-    const b = req.body || {};
+    const b = await body(c);
     const role = b.role ?? u.role;
     if (!ROLES.includes(role)) throw new HttpError(400, 'Invalid role');
-    if (u.role === 'admin' && role !== 'admin' && adminCount() <= 1) throw new HttpError(400, 'There must be at least one admin');
-    const name = b.name == null ? u.name : String(b.name).trim().slice(0, 120) || u.name;
-    db.prepare('UPDATE users SET name = ?, role = ? WHERE id = ?').run(name, role, id);
+    if (u.role === 'admin' && role !== 'admin' && (await adminCount()) <= 1) throw new HttpError(400, 'There must be at least one admin');
     if (b.password) {
       const err = validatePassword(b.password);
       if (err) throw new HttpError(400, err);
-      db.prepare('UPDATE users SET password_hash = ?, session_ver = session_ver + 1 WHERE id = ?').run(hashPassword(b.password), id);
     }
-    res.json(listUsers().find((x) => x.id === id));
+    const name = b.name == null ? u.name : String(b.name).trim().slice(0, 120) || u.name;
+    await db.run('UPDATE users SET name = ?, role = ? WHERE id = ?', [name, role, id]);
+    if (b.password) {
+      await db.run('UPDATE users SET password_hash = ?, session_ver = session_ver + 1 WHERE id = ?', [await hashPassword(b.password), id]);
+    }
+    return c.json((await listUsers()).find((x) => x.id === id));
   });
-  const adminCount = () => db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").get().n;
-  app.delete('/api/users/:id', requireAdmin, (req, res) => {
-    const id = Number(req.params.id);
-    if (id === req.user.id) throw new HttpError(400, "You can't remove your own account");
-    const u = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  api.delete('/users/:id', async (c) => {
+    requireAdmin(c);
+    const id = Number(c.req.param('id'));
+    if (id === c.get('user').id) throw new HttpError(400, "You can't remove your own account");
+    const u = await db.get('SELECT * FROM users WHERE id = ?', [id]);
     if (!u) throw new HttpError(404, 'User not found');
-    if (u.role === 'admin' && adminCount() <= 1) throw new HttpError(400, 'There must be at least one admin');
-    db.prepare('DELETE FROM users WHERE id = ?').run(id);
-    res.status(204).end();
+    if (u.role === 'admin' && (await adminCount()) <= 1) throw new HttpError(400, 'There must be at least one admin');
+    await db.run('DELETE FROM users WHERE id = ?', [id]);
+    return c.body(null, 204);
   });
 
   // ---------- venues ----------
-  const getVenue = (id) => db.prepare('SELECT * FROM venues WHERE id = ?').get(id);
+  const getVenue = (id) => db.get('SELECT * FROM venues WHERE id = ?', [Number(id)]);
   const validateVenue = (b) => {
     const name = String(b.name ?? '').trim();
     if (!name) throw new HttpError(400, 'Venue name is required');
@@ -227,31 +294,32 @@ function createApp({ dbFile = ':memory:', sessionSecret, bootstrapAdmin, tz = 'E
     if (!COLOR_RE.test(color)) throw new HttpError(400, 'Colour must be a hex value like #c8102e');
     return { name: name.slice(0, 120), address: String(b.address ?? '').trim().slice(0, 300), color };
   };
-  const venueWrite = (fn) => {
+  const venueWrite = async (fn) => {
     try {
-      return fn();
+      return await fn();
     } catch (e) {
-      if (/UNIQUE/.test(e.message)) throw new HttpError(409, 'A venue with that name already exists');
+      if (/UNIQUE/i.test(e.message)) throw new HttpError(409, 'A venue with that name already exists');
       throw e;
     }
   };
 
-  app.get('/api/venues', (_req, res) => res.json(db.prepare('SELECT * FROM venues ORDER BY name').all()));
-  app.post('/api/venues', (req, res) => {
-    const v = validateVenue(req.body || {});
-    const r = venueWrite(() => db.prepare('INSERT INTO venues (name, address, color) VALUES (?, ?, ?)').run(v.name, v.address, v.color));
-    res.status(201).json(getVenue(r.lastInsertRowid));
+  api.get('/venues', async (c) => c.json(await db.all('SELECT * FROM venues ORDER BY name')));
+  api.post('/venues', async (c) => {
+    const v = validateVenue(await body(c));
+    const r = await venueWrite(() => db.run('INSERT INTO venues (name, address, color) VALUES (?, ?, ?)', [v.name, v.address, v.color]));
+    return c.json(await getVenue(r.lastId), 201);
   });
-  app.put('/api/venues/:id', (req, res) => {
-    if (!getVenue(req.params.id)) throw new HttpError(404, 'Venue not found');
-    const v = validateVenue(req.body || {});
-    venueWrite(() => db.prepare('UPDATE venues SET name = ?, address = ?, color = ? WHERE id = ?').run(v.name, v.address, v.color, req.params.id));
-    res.json(getVenue(req.params.id));
+  api.put('/venues/:id', async (c) => {
+    const id = c.req.param('id');
+    if (!(await getVenue(id))) throw new HttpError(404, 'Venue not found');
+    const v = validateVenue(await body(c));
+    await venueWrite(() => db.run('UPDATE venues SET name = ?, address = ?, color = ? WHERE id = ?', [v.name, v.address, v.color, Number(id)]));
+    return c.json(await getVenue(id));
   });
-  app.delete('/api/venues/:id', (req, res) => {
-    const r = db.prepare('DELETE FROM venues WHERE id = ?').run(req.params.id);
+  api.delete('/venues/:id', async (c) => {
+    const r = await db.run('DELETE FROM venues WHERE id = ?', [Number(c.req.param('id'))]);
     if (!r.changes) throw new HttpError(404, 'Venue not found');
-    res.status(204).end();
+    return c.body(null, 204);
   });
 
   // ---------- events ----------
@@ -261,10 +329,10 @@ function createApp({ dbFile = ':memory:', sessionSecret, bootstrapAdmin, tz = 'E
                         LEFT JOIN venues v ON v.id = e.venue_id
                         LEFT JOIN users cu ON cu.id = e.created_by
                         LEFT JOIN users uu ON uu.id = e.updated_by`;
-  const getEvent = (id) => db.prepare(`${EVENT_SELECT} WHERE e.id = ?`).get(id);
+  const getEvent = (id) => db.get(`${EVENT_SELECT} WHERE e.id = ?`, [Number(id)]);
   const present = (ev) => ev && { ...ev, all_day: !!ev.all_day, exdates: typeof ev.exdates === 'string' ? JSON.parse(ev.exdates) : ev.exdates };
 
-  function validateEvent(b) {
+  async function validateEvent(b) {
     const title = String(b.title ?? '').trim();
     if (!title) throw new HttpError(400, 'Title is required');
     const all_day = !!b.all_day;
@@ -288,7 +356,7 @@ function createApp({ dbFile = ':memory:', sessionSecret, bootstrapAdmin, tz = 'E
       throw new HttpError(400, 'Repeat-until must be a date on or after the start date');
     }
     const venue_id = b.venue_id === '' || b.venue_id == null ? null : Number(b.venue_id);
-    if (venue_id !== null && !getVenue(venue_id)) throw new HttpError(400, 'Unknown venue');
+    if (venue_id !== null && !(await getVenue(venue_id))) throw new HttpError(400, 'Unknown venue');
     const ticket_url = String(b.ticket_url ?? '').trim();
     if (ticket_url && !/^https?:\/\//i.test(ticket_url)) throw new HttpError(400, 'Ticket link must start with http:// or https://');
     const capacity = b.capacity === '' || b.capacity == null ? null : Number(b.capacity);
@@ -305,28 +373,28 @@ function createApp({ dbFile = ':memory:', sessionSecret, bootstrapAdmin, tz = 'E
     };
   }
 
-  function occurrences({ from, to, venue, category, includeCancelled = true }) {
+  async function occurrences({ from, to, venue, category, includeCancelled = true }) {
     let sql = `${EVENT_SELECT} WHERE (e.recurrence != 'none' OR (e.start < ? AND e.end > ?))
                AND e.start < ? AND (e.recur_until IS NULL OR e.recur_until >= ?)`;
     const params = [to, from, to, from.slice(0, 10)];
     if (venue) { sql += ' AND e.venue_id = ?'; params.push(Number(venue)); }
     if (category) { sql += ' AND e.category = ?'; params.push(category); }
     if (!includeCancelled) sql += " AND e.status != 'cancelled'";
-    return db.prepare(sql).all(...params)
+    return (await db.all(sql, params))
       .flatMap((ev) => expand(ev, from, to))
       .map(present)
       .sort((a, b) => a.start.localeCompare(b.start) || a.title.localeCompare(b.title));
   }
 
   // Overlapping, non-cancelled bookings at the same venue (series are checked a year ahead).
-  function findConflicts(ev, selfId) {
+  async function findConflicts(ev, selfId) {
     if (!ev.venue_id || ev.status === 'cancelled') return [];
     const from = ev.start.slice(0, 10);
     const horizon = new Date(`${from}T00:00Z`);
     horizon.setUTCFullYear(horizon.getUTCFullYear() + 1);
     const to = ev.recurrence === 'none' ? ev.end : horizon.toISOString().slice(0, 16);
     const mine = expand(ev, from, to);
-    const others = occurrences({ from, to, venue: ev.venue_id, includeCancelled: false }).filter((o) => o.id !== selfId);
+    const others = (await occurrences({ from, to, venue: ev.venue_id, includeCancelled: false })).filter((o) => o.id !== selfId);
     const hits = [];
     for (const o of others) {
       if (mine.some((m) => overlaps(m, o))) hits.push({ id: o.id, title: o.title, start: o.start, end: o.end });
@@ -335,7 +403,8 @@ function createApp({ dbFile = ':memory:', sessionSecret, bootstrapAdmin, tz = 'E
     return hits;
   }
 
-  const rangeParams = (q) => {
+  const rangeParams = (c) => {
+    const q = c.req.query();
     const ok = (s) => typeof s === 'string' && (DATE_RE.test(s) || DT_RE.test(s));
     if (!ok(q.from) || !ok(q.to)) throw new HttpError(400, 'from and to are required (YYYY-MM-DD)');
     const norm = (s) => (s.length === 10 ? `${s}T00:00` : s);
@@ -345,69 +414,62 @@ function createApp({ dbFile = ':memory:', sessionSecret, bootstrapAdmin, tz = 'E
     return { from, to };
   };
 
-  app.get('/api/events', (req, res) => {
-    const { from, to } = rangeParams(req.query);
-    res.json(occurrences({ from, to, venue: req.query.venue, category: req.query.category }));
+  api.get('/events', async (c) => {
+    const { from, to } = rangeParams(c);
+    return c.json(await occurrences({ from, to, venue: c.req.query('venue'), category: c.req.query('category') }));
   });
 
-  app.get('/api/events/:id', (req, res) => {
-    const ev = getEvent(req.params.id);
+  api.get('/events/:id', async (c) => {
+    const ev = await getEvent(c.req.param('id'));
     if (!ev) throw new HttpError(404, 'Event not found');
-    res.json(present(ev));
+    return c.json(present(ev));
   });
 
   const COLS = ['title', 'description', 'venue_id', 'category', 'status', 'start', 'end', 'all_day',
     'recurrence', 'recur_until', 'exdates', 'ticket_url', 'capacity', 'contact'];
 
-  app.post('/api/events', (req, res) => {
-    const ev = validateEvent(req.body || {});
+  api.post('/events', async (c) => {
+    const ev = await validateEvent(await body(c));
+    const me = c.get('user').id;
     const cols = [...COLS, 'created_by', 'updated_by'];
-    const vals = [...COLS.map((c) => ev[c]), req.user.id, req.user.id];
-    const r = db.prepare(`INSERT INTO events (${cols.map((c) => `"${c}"`).join(',')}) VALUES (${cols.map(() => '?').join(',')})`).run(...vals);
-    const id = Number(r.lastInsertRowid);
-    res.status(201).json({ event: present(getEvent(id)), conflicts: findConflicts(ev, id) });
+    const r = await db.run(
+      `INSERT INTO events (${cols.map((x) => `"${x}"`).join(',')}) VALUES (${cols.map(() => '?').join(',')})`,
+      [...COLS.map((x) => ev[x]), me, me]
+    );
+    return c.json({ event: present(await getEvent(r.lastId)), conflicts: await findConflicts(ev, r.lastId) }, 201);
   });
 
-  app.put('/api/events/:id', (req, res) => {
-    const id = Number(req.params.id);
-    if (!getEvent(id)) throw new HttpError(404, 'Event not found');
-    const ev = validateEvent(req.body || {});
-    db.prepare(`UPDATE events SET ${COLS.map((c) => `"${c}" = ?`).join(', ')}, updated_by = ?, updated_at = datetime('now') WHERE id = ?`)
-      .run(...COLS.map((c) => ev[c]), req.user.id, id);
-    res.json({ event: present(getEvent(id)), conflicts: findConflicts(ev, id) });
+  api.put('/events/:id', async (c) => {
+    const id = Number(c.req.param('id'));
+    if (!(await getEvent(id))) throw new HttpError(404, 'Event not found');
+    const ev = await validateEvent(await body(c));
+    await db.run(
+      `UPDATE events SET ${COLS.map((x) => `"${x}" = ?`).join(', ')}, updated_by = ?, updated_at = datetime('now') WHERE id = ?`,
+      [...COLS.map((x) => ev[x]), c.get('user').id, id]
+    );
+    return c.json({ event: present(await getEvent(id)), conflicts: await findConflicts(ev, id) });
   });
 
   // DELETE /api/events/:id               -> delete the whole event / series
   // DELETE /api/events/:id?occurrence=D  -> skip one date of a recurring series
-  app.delete('/api/events/:id', (req, res) => {
-    const ev = getEvent(req.params.id);
+  api.delete('/events/:id', async (c) => {
+    const ev = await getEvent(c.req.param('id'));
     if (!ev) throw new HttpError(404, 'Event not found');
-    const occ = req.query.occurrence;
+    const occ = c.req.query('occurrence');
     if (occ && ev.recurrence !== 'none') {
       if (!DATE_RE.test(occ)) throw new HttpError(400, 'occurrence must be YYYY-MM-DD');
       const ex = new Set(JSON.parse(ev.exdates));
       ex.add(occ);
-      db.prepare(`UPDATE events SET exdates = ?, updated_by = ?, updated_at = datetime('now') WHERE id = ?`)
-        .run(JSON.stringify([...ex].sort()), req.user.id, ev.id);
-      return res.json({ event: present(getEvent(ev.id)) });
+      await db.run(`UPDATE events SET exdates = ?, updated_by = ?, updated_at = datetime('now') WHERE id = ?`,
+        [JSON.stringify([...ex].sort()), c.get('user').id, ev.id]);
+      return c.json({ event: present(await getEvent(ev.id)) });
     }
-    db.prepare('DELETE FROM events WHERE id = ?').run(ev.id);
-    res.status(204).end();
+    await db.run('DELETE FROM events WHERE id = ?', [ev.id]);
+    return c.body(null, 204);
   });
 
-  // The page shell is static; it shows a sign-in screen until /api/session reports a user.
-  app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html' }));
+  app.route('/api', api);
+  app.all('/api/*', () => { throw new HttpError(404, 'Not found'); });
 
-  app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Not found')));
-  // eslint-disable-next-line no-unused-vars
-  app.use((err, _req, res, _next) => {
-    const status = err.status || (err.type === 'entity.parse.failed' ? 400 : 500);
-    if (status >= 500) console.error(err);
-    res.status(status).json({ error: status >= 500 ? 'Internal server error' : err.message });
-  });
-
-  app.locals.db = db;
   return app;
 }
-
-module.exports = { createApp, CATEGORIES };

@@ -1,38 +1,52 @@
-# Deploying Enish Events
+# Deploying Enish Events (free, on Cloudflare)
 
-The app is one small Node.js server plus one SQLite database file. It needs a host with a
-**persistent disk**, so the database survives restarts and redeploys, and **HTTPS**. Both options
-below provide both.
+The app runs on **Cloudflare Workers** with a **D1** database, both on Cloudflare's free plan. That plan
+includes 100,000 requests a day and 5 GB of storage, far more than a management calendar needs. The site is
+always on, served over HTTPS, and the data persists.
 
-## Option A — Fly.io (recommended, roughly $2–5/month)
+The D1 database `enish-calendar` already exists in the Cloudflare account. Its ID is in `wrangler.toml`.
 
-Install the CLI (https://fly.io/docs/flyctl/install/) and sign in with `fly auth login`. Then, from this folder:
+## One-time setup (about 5 minutes, no command line)
+
+1. In the Cloudflare dashboard, open **Workers & Pages → Create → Import a repository**.
+2. Connect GitHub if asked, then pick **lwhobley/calendar**.
+3. Settings:
+   - **Project name:** `enish-calendar`
+   - **Production branch:** the branch with this code (`claude/centralized-calendar-app-eulg1g`, or `main` once merged)
+   - **Build command:** leave empty
+   - **Deploy command:** `npx wrangler deploy` (the default)
+4. Click **Deploy**. When it finishes, Cloudflare shows the address, e.g.
+   `https://enish-calendar.<your-subdomain>.workers.dev`.
+5. **Open that address straight away** and create the first admin account on the welcome screen. Until an
+   account exists, whoever opens the site first can claim admin. After that the welcome screen is gone.
+6. Sign in, open **Staff**, and add the other managers.
+
+From then on, every push to that branch redeploys automatically.
+
+### Optional
+- **Your own domain:** in the Worker, go to **Settings → Domains & Routes → Add → Custom domain** and enter e.g. `calendar.yourdomain.com`.
+  The domain must be on Cloudflare.
+- **Extra lock-down:** put the site behind **Cloudflare Access** (Zero Trust, free for up to 50 users), so only
+  listed email addresses can even load the sign-in page.
+- **Backups:** D1 keeps 30 days of point-in-time history (**Storage & Databases → D1 → enish-calendar → Time Travel**).
+  For an offline copy: `npx wrangler d1 export enish-calendar --remote --output backup.sql`.
+
+## Deploying from the command line instead
 
 ```bash
-fly launch --copy-config --no-deploy --name enish-calendar   # pick another name if it's taken
-fly volumes create calendar_data --region lhr --size 1 --yes
-fly secrets set \
-  SESSION_SECRET="$(openssl rand -hex 32)" \
-  ADMIN_EMAIL="you@yourdomain.com" \
-  ADMIN_NAME="Your Name" \
-  ADMIN_PASSWORD="choose-a-long-password"
-fly deploy
+npx wrangler login
+npx wrangler deploy
 ```
 
-The app is then live at `https://enish-calendar.fly.dev`. Sign in with the admin details above, then add
-the other managers under **Staff**. To use your own domain: `fly certs add calendar.yourdomain.com`, then
-create the DNS record it shows you.
+## Running locally
 
-Backups: `fly ssh sftp get /data/calendar.db ./backup.db`. Fly also keeps daily snapshots of the volume.
+```bash
+npm install
+npm run dev:worker   # same runtime as production, with a local D1 copy, at http://localhost:8787
+# or: npm run dev    # plain Node.js + SQLite file at data/calendar.db, http://localhost:3000
+```
 
-## Option B — Render (roughly $7.25/month: Starter instance plus a 1 GB disk)
+## Other hosts
 
-1. In Render, choose **New → Blueprint** and pick this GitHub repo. It reads `render.yaml`.
-2. When asked, fill in `ADMIN_EMAIL`, `ADMIN_NAME` and `ADMIN_PASSWORD`. `SESSION_SECRET` is generated for you.
-3. Deploy. The app is live at the `onrender.com` URL Render shows.
-
-## After the first deploy
-
-- `ADMIN_*` is only used once, to create the first admin. You can remove those secrets afterwards.
-- Keep `SESSION_SECRET` fixed. Changing it signs everyone out.
-- The 10-character password minimum applies to the first admin too.
+`npm start` runs the plain Node.js version (Node 22.13+), which stores data in a SQLite file. A `Dockerfile` is
+included. Any host works as long as it keeps `/data` on a persistent disk.

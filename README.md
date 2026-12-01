@@ -17,30 +17,29 @@ account and sees and edits the same calendar. Nothing is visible without signing
 
 ## Running it
 
-Requires Node.js 22.13 or newer. Data is stored in SQLite (built into Node).
+Production runs free on **Cloudflare Workers + D1**. See [DEPLOY.md](DEPLOY.md).
+
+Locally:
 
 ```bash
 npm install
-# First run: creates the first admin account
-ADMIN_EMAIL=you@yourdomain.com ADMIN_PASSWORD='a-long-password' ADMIN_NAME='Your Name' \
-SESSION_SECRET="$(openssl rand -hex 32)" npm start
+npm run dev          # Node.js + SQLite at http://localhost:3000
+npm run dev:worker   # Cloudflare runtime + local D1 at http://localhost:8787
 ```
 
-Open http://localhost:3000, sign in, then use **Staff** to add the other managers.
-`ADMIN_*` only matters on the first run. Once any account exists, it is ignored.
+The first visit shows a welcome screen for creating the first admin account. On Node you can also
+pre-create it with `ADMIN_EMAIL`, `ADMIN_PASSWORD` and `ADMIN_NAME`.
 
-| Variable          | Default               | Purpose |
+| Variable (Node)   | Default               | Purpose |
 |-------------------|-----------------------|---------|
 | `PORT`            | `3000`                | HTTP port |
-| `DB_FILE`         | `data/calendar.db`    | SQLite database file. **Back this file up.** |
-| `SESSION_SECRET`  | random per start      | Signs login cookies. Set it, or everyone is signed out on restart. |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_NAME` | — | First admin, created only when there are no accounts |
+| `DB_FILE`         | `data/calendar.db`    | SQLite database file |
+| `SESSION_SECRET`  | generated, kept in DB | Signs login cookies |
 | `CALENDAR_TZ`     | `Europe/London`       | Time zone used for the calendar subscription feed |
 | `CALENDAR_NAME`   | `Enish Events`        | Name shown in the app and in calendar apps |
-| `TRUST_PROXY`     | —                     | Set (e.g. `1`) when running behind a reverse proxy / HTTPS load balancer |
+| `TRUST_PROXY`     | —                     | Set when behind an HTTPS reverse proxy |
 
-In production, run it behind HTTPS. Session cookies are marked `Secure` automatically when the
-request arrives over HTTPS. With a proxy in front, set `TRUST_PROXY`.
+On Cloudflare, `CALENDAR_TZ` and `CALENDAR_NAME` are set in `wrangler.toml`.
 
 ## Development
 
@@ -49,5 +48,6 @@ npm run dev   # restarts on file changes
 npm test      # API + recurrence tests
 ```
 
-Code layout: `src/app.js` (API and auth), `src/recurrence.js` (repeating events),
-`src/ics.js` (calendar feed), `src/db.js` (schema), `public/` (the web app, no build step).
+Code layout: `src/app.js` (API and auth, built on Hono), `src/worker.js` (Cloudflare entry point),
+`src/server.js` (Node entry point), `src/db-adapters.js` (D1 / node:sqlite), `src/schema.js`,
+`src/recurrence.js` (repeating events), `src/ics.js` (calendar feed), `public/` (the web app, no build step).

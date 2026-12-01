@@ -1,4 +1,3 @@
-'use strict';
 // All times are local wall-clock strings ('YYYY-MM-DDTHH:MM'). We do arithmetic by
 // treating them as UTC so DST never shifts an event's displayed time.
 
@@ -62,4 +61,4 @@ function expand(ev, from, to) {
 
 const overlaps = (a, b) => a.start < b.end && b.start < a.end;
 
-module.exports = { expand, overlaps, toDate, fmt };
+export { expand, overlaps, toDate, fmt };

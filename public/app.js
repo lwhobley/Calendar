@@ -53,7 +53,7 @@
       body: opts.body ? JSON.stringify(opts.body) : undefined,
       credentials: 'same-origin',
     });
-    if (res.status === 401 && path !== '/api/login' && path !== '/api/me/password') {
+    if (res.status === 401 && path !== '/api/login' && path !== '/api/me/password' && path !== '/api/setup') {
       showSignin();
       throw new Error('Your session has ended — please sign in again');
     }
@@ -73,12 +73,27 @@
   }
 
   // ---------- sign in ----------
-  function showSignin() {
+  function showSignin(setup = false) {
     $('#app').hidden = true;
     $('#signin').hidden = false;
+    $('#login-form').hidden = setup;
+    $('#setup-form').hidden = !setup;
     $$('dialog[open]').forEach((d) => d.close());
-    $('#login-form [name=email]').focus();
+    $(setup ? '#setup-form [name=name]' : '#login-form [name=email]').focus();
   }
+
+  $('#setup-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    $('#setup-error').textContent = '';
+    try {
+      await api('/api/setup', { method: 'POST', body: { name: f.name.value, email: f.email.value, password: f.password.value } });
+      f.reset();
+      await boot();
+    } catch (err) {
+      $('#setup-error').textContent = err.message;
+    }
+  });
 
   $('#login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -95,7 +110,7 @@
 
   async function boot() {
     const s = await api('/api/session');
-    if (!s.user) return showSignin();
+    if (!s.user) return showSignin(s.needsSetup);
     state.config = await api('/api/config');
     document.body.classList.toggle('is-admin', state.config.user.role === 'admin');
     $('#cal-name').textContent = state.config.calName;

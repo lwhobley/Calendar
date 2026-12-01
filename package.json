@@ -2,15 +2,23 @@
   "name": "enish-calendar",
   "version": "1.0.0",
   "description": "Centralized event calendar for Enish",
-  "main": "src/server.js",
-  "type": "commonjs",
-  "engines": { "node": ">=22.13" },
+  "main": "src/worker.js",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
+    "dev:worker": "wrangler dev",
+    "deploy": "wrangler deploy",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
-    "express": "^5.1.0"
+    "@hono/node-server": "^2.1.11",
+    "hono": "^4.13.23"
+  },
+  "devDependencies": {
+    "wrangler": "^4.169.1"
   }
 }

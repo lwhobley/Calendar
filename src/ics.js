@@ -1,16 +1,16 @@
-'use strict';
 
 const esc = (s = '') =>
   String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
 
 // RFC 5545 line folding at 75 octets.
+const enc = new TextEncoder();
+const byteLen = (s) => enc.encode(s).length;
 function fold(line) {
-  const bytes = Buffer.from(line, 'utf8');
-  if (bytes.length <= 75) return line;
+  if (byteLen(line) <= 75) return line;
   const parts = [];
   let cur = '';
   for (const ch of line) {
-    if (Buffer.byteLength(cur + ch, 'utf8') > (parts.length ? 74 : 75)) {
+    if (byteLen(cur + ch) > (parts.length ? 74 : 75)) {
       parts.push(cur);
       cur = '';
     }
@@ -76,4 +76,4 @@ function toIcs(events, { calName, tz, host }) {
   return lines.map(fold).join('\r\n') + '\r\n';
 }
 
-module.exports = { toIcs };
+export { toIcs };

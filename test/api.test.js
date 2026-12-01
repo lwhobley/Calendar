@@ -1,28 +1,34 @@
-'use strict';
-const { test, before, after } = require('node:test');
-const assert = require('node:assert/strict');
-const { createApp } = require('../src/app');
-const { expand } = require('../src/recurrence');
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { serve } from '@hono/node-server';
+import { createApp } from '../src/app.js';
+import { nodeSqliteAdapter } from '../src/db-adapters.js';
+import { expand } from '../src/recurrence.js';
 
 const ADMIN = { email: 'admin@example.com', password: 'correct-horse-battery', name: 'Ada Admin' };
 let server, base;
 
+const start = async (opts) => {
+  const app = createApp({ db: await nodeSqliteAdapter(':memory:'), ...opts });
+  return new Promise((resolve) => {
+    const s = serve({ fetch: app.fetch, port: 0 }, (info) => resolve({ s, url: `http://127.0.0.1:${info.port}` }));
+  });
+};
+
 before(async () => {
-  const app = createApp({ bootstrapAdmin: ADMIN });
-  await new Promise((r) => { server = app.listen(0, r); });
-  base = `http://127.0.0.1:${server.address().port}`;
+  ({ s: server, url: base } = await start({ bootstrapAdmin: ADMIN }));
 });
 after(() => server.close());
 
 // Minimal cookie-aware client.
-function client() {
+function client(baseUrl) {
   let cookie = '';
   return async (method, path, body, { csrf = true } = {}) => {
     const headers = {};
     if (cookie) headers.cookie = cookie;
     if (csrf) headers['X-Requested-With'] = 'test';
     if (body) headers['content-type'] = 'application/json';
-    const res = await fetch(base + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    const res = await fetch((baseUrl || base) + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
     const set = res.headers.get('set-cookie');
     if (set) cookie = set.split(';')[0];
     const text = await res.text();
@@ -175,4 +181,33 @@ test('private iCal feed works only with a valid token and can be reset', async (
   assert.notEqual(reset.data.feedToken, feedToken);
   assert.equal((await fetch(`${base}/calendar/${feedToken}.ics`)).status, 404);
   assert.equal((await fetch(`${base}/calendar/${reset.data.feedToken}.ics`)).status, 200);
+});
+
+test('first-run setup creates the first admin exactly once', async () => {
+  const { s, url } = await start({});
+  try {
+    const c = client(url);
+    assert.equal((await c('GET', '/api/session')).data.needsSetup, true);
+    assert.equal((await c('POST', '/api/setup', { name: 'Owner', email: 'owner@example.com', password: 'short' })).status, 400);
+    const r = await c('POST', '/api/setup', { name: 'Owner', email: 'owner@example.com', password: 'owner-password-1' });
+    assert.equal(r.status, 201);
+    assert.equal(r.data.user.role, 'admin');
+    assert.equal((await c('GET', '/api/config')).status, 200); // signed in straight away
+    const other = client(url);
+    assert.equal((await other('POST', '/api/setup', { name: 'Intruder', email: 'x@example.com', password: 'intruder-pass-1' })).status, 403);
+    assert.equal((await other('GET', '/api/session')).data.needsSetup, false);
+  } finally {
+    s.close();
+  }
+});
+
+test('login locks for a minute after 5 wrong passwords', async () => {
+  const { s, url } = await start({ bootstrapAdmin: ADMIN });
+  try {
+    const c = client(url);
+    for (let i = 0; i < 5; i++) assert.equal((await c('POST', '/api/login', { email: ADMIN.email, password: 'wrong-password-x' })).status, 401);
+    assert.equal((await c('POST', '/api/login', { email: ADMIN.email, password: ADMIN.password })).status, 429);
+  } finally {
+    s.close();
+  }
 });
