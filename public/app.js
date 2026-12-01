@@ -41,6 +41,8 @@
     config: null,
     events: [],
     editing: null, // { id, occurrence }
+    selected: null, // 'YYYY-MM-DD' expanded in month view
+    focusEv: null, // key of the event to highlight inside the expanded day
   };
 
   // ---------- api ----------
@@ -162,23 +164,25 @@
 
   const colorOf = (ev) => ev.venue_color || 'var(--accent)';
 
-  function chip(ev, { showTime = true } = {}) {
-    return h('button', {
-      type: 'button',
-      class: `chip ${ev.status}`,
+  function chip(ev, { showTime = true, inert = false, onpick = null } = {}) {
+    return h(inert ? 'span' : 'button', {
+      type: inert ? null : 'button',
+      class: `chip ${ev.status}${state.focusEv === `${ev.id}:${ev.occurrence}` ? ' focused' : ''}`,
       style: `--c:${colorOf(ev)}`,
       title: `${ev.title}${ev.venue_name ? ` — ${ev.venue_name}` : ''}`,
-      onclick: (e) => { e.stopPropagation(); openDetail(ev); },
+      onclick: (e) => { e.stopPropagation(); (onpick || (() => openDetail(ev)))(); },
     },
     showTime && !ev.all_day ? h('span', { class: 't' }, time(ev.start)) : null,
     h('span', { class: 'n' }, ev.title));
   }
 
-  // Events that touch a given day (multi-day events appear on each day they span).
+  // Events on a given day. Multi-day events appear on each day they span, except that a late
+  // night running past midnight (finishing by 6am) stays on the night it started.
+  const NIGHT_CUTOFF = '06:00';
   function eventsOn(dayStr) {
     const dayStart = `${dayStr}T00:00`;
     const dayEnd = `${ymd(addDays(parseDay(dayStr), 1))}T00:00`;
-    return state.events.filter((ev) => ev.start < dayEnd && ev.end > dayStart);
+    return state.events.filter((ev) => ev.start < dayEnd && (ev.start >= dayStart || ev.end > `${dayStr}T${NIGHT_CUTOFF}`));
   }
 
   // ---------- views ----------
@@ -189,27 +193,91 @@
     else view.replaceChildren(renderList());
   }
 
+  const evKey = (ev) => `${ev.id}:${ev.occurrence}`;
+
+  async function selectDay(ds, focus = null) {
+    const same = state.selected === ds && !focus;
+    state.selected = same ? null : ds;
+    state.focusEv = same ? null : focus;
+    // Picking a greyed-out day from the neighbouring month moves the calendar there.
+    const d = parseDay(ds);
+    if (!same && d.getMonth() !== state.cursor.getMonth()) {
+      state.cursor = new Date(d.getFullYear(), d.getMonth(), 1);
+      await refresh();
+    } else render();
+    const panel = $('.day-panel');
+    if (panel) {
+      const target = (state.focusEv && $(`[data-key="${state.focusEv}"]`, panel)) || panel;
+      target.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    }
+    $(`.cell[data-day="${ds}"]`)?.focus({ preventScroll: true });
+  }
+
   function renderMonth() {
     const { start } = visibleRange();
     const month = state.cursor.getMonth();
     const today = todayStr();
     const dows = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    // One cell is in the Tab order (roving focus): the expanded day, else today, else the 1st.
+    const firstOfMonth = ymd(new Date(state.cursor.getFullYear(), month, 1));
+    const todayVisible = parseDay(today).getMonth() === month && parseDay(today).getFullYear() === state.cursor.getFullYear();
+    const tabDay = state.selected || (todayVisible ? today : firstOfMonth);
     const cells = [];
     for (let i = 0; i < 42; i++) {
       const d = addDays(start, i);
       const ds = ymd(d);
       const evs = eventsOn(ds);
       const max = 3;
-      cells.push(h('div', { class: `cell${d.getMonth() !== month ? ' other' : ''}${ds === today ? ' today' : ''}` },
-        h('button', { type: 'button', class: 'num', title: 'Add an event on this day', onclick: () => openEditor(null, ds) }, d.getDate()),
-        evs.slice(0, max).map((ev) => chip(ev)),
-        evs.length > max
-          ? h('button', { type: 'button', class: 'more', onclick: () => { state.view = 'week'; state.cursor = d; saveView(); refresh(); } }, `+${evs.length - max} more`)
-          : null));
+      const sel = ds === state.selected;
+      cells.push(h('div', {
+        class: `cell${d.getMonth() !== month ? ' other' : ''}${ds === today ? ' today' : ''}${sel ? ' selected' : ''}${evs.length ? ' has-events' : ''}`,
+        'data-day': ds,
+        role: 'button',
+        tabindex: ds === tabDay ? '0' : '-1',
+        'aria-expanded': String(sel),
+        'aria-label': `${longDate(ds)}, ${evs.length ? `${evs.length} event${evs.length > 1 ? 's' : ''}` : 'no events'}`,
+        onclick: () => selectDay(ds),
+        onkeydown: (e) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectDay(ds); }
+        },
+      },
+      h('span', { class: 'num' }, d.getDate()),
+      evs.slice(0, max).map((ev) => chip(ev, { inert: true, onpick: () => selectDay(ds, evKey(ev)) })),
+      evs.length > max ? h('span', { class: 'more' }, `+${evs.length - max}`, h('span', { class: 'more-word' }, ' more')) : null));
+
+      // After the last cell of the week that holds the selected day, insert the expanded panel.
+      if (i % 7 === 6 && state.selected) {
+        const weekDays = Array.from({ length: 7 }, (_, k) => ymd(addDays(start, i - 6 + k)));
+        if (weekDays.includes(state.selected)) cells.push(renderDayPanel(state.selected, weekDays.indexOf(state.selected)));
+      }
     }
     return h('div', { class: 'month' },
       h('div', { class: 'dow' }, dows.map((x) => h('div', {}, x))),
       h('div', { class: 'weeks' }, cells));
+  }
+
+  function renderDayPanel(ds, col) {
+    const evs = eventsOn(ds);
+    return h('section', { class: 'day-panel', style: `--col:${col}`, 'aria-label': `Events on ${longDate(ds)}` },
+      h('header', { class: 'day-panel-head' },
+        h('div', {},
+          h('h3', {}, longDate(ds)),
+          h('p', { class: 'muted small' }, evs.length ? `${evs.length} event${evs.length > 1 ? 's' : ''}` : 'Nothing booked yet')),
+        h('div', { class: 'day-panel-actions' },
+          h('button', { type: 'button', class: 'btn primary', onclick: () => openEditor(null, ds) }, '+ Add event'),
+          h('button', { type: 'button', class: 'btn icon', 'aria-label': 'Close', title: 'Close (Esc)', onclick: () => selectDay(ds) }, '×'))),
+      evs.length
+        ? h('div', { class: 'day-panel-list' }, evs.map((ev) => h('article', {
+          class: `event-card ${ev.status}${state.focusEv === evKey(ev) ? ' focused' : ''}`,
+          'data-key': evKey(ev),
+          style: `--c:${colorOf(ev)}`,
+        },
+        h('h4', {}, ev.title, ev.status !== 'confirmed' ? h('span', { class: `badge ${ev.status}` }, ev.status) : null),
+        ...eventDetails(ev),
+        h('div', { class: 'card-actions' },
+          h('button', { type: 'button', class: 'btn ghost', onclick: () => editEvent(ev) }, 'Edit'),
+          h('button', { type: 'button', class: 'btn danger', onclick: () => deleteEvent(ev) }, 'Delete')))))
+        : h('div', { class: 'day-panel-empty muted' }, 'No events on this day.'));
   }
 
   function renderWeek() {
@@ -256,8 +324,7 @@
 
   // ---------- detail ----------
   let detailEv = null;
-  function openDetail(ev) {
-    detailEv = ev;
+  function eventDetails(ev) {
     const row = (k, v) => (v ? h('div', { class: 'detail-row' }, h('span', { class: 'k' }, k), h('span', {}, v)) : null);
     const when = ev.all_day
       ? (ev.start.slice(0, 10) === ev.end.slice(0, 10) ? `${longDate(ev.start)} (all day)` : `${longDate(ev.start)} – ${longDate(ev.end)}`)
@@ -268,8 +335,7 @@
       ev.created_by_name ? `Added by ${ev.created_by_name}` : null,
       ev.updated_by_name && ev.updated_at !== ev.created_at ? `last edited by ${ev.updated_by_name}` : null,
     ].filter(Boolean).join(', ');
-    $('#detail-body').replaceChildren(...[
-      h('h3', { class: 'detail-title' }, ev.title, ev.status !== 'confirmed' ? h('span', { class: `badge ${ev.status}` }, ev.status) : null),
+    return [
       row('When', when),
       row('Repeats', ev.recurrence !== 'none' ? `${label(ev.recurrence)}${ev.recur_until ? ` until ${longDate(ev.recur_until)}` : ''}` : null),
       row('Venue', ev.venue_name ? h('span', {}, h('span', { class: 'dot', style: `--c:${colorOf(ev)}` }), ev.venue_name, ev.venue_address ? ` — ${ev.venue_address}` : '') : null),
@@ -279,20 +345,27 @@
       row('Contact', ev.contact),
       h('div', { class: 'detail-desc' }, ev.description || ''),
       audit ? h('p', { class: 'muted small' }, audit) : null,
-    ].filter(Boolean));
+    ].filter(Boolean);
+  }
+
+  function openDetail(ev) {
+    detailEv = ev;
+    $('#detail-body').replaceChildren(
+      h('h3', { class: 'detail-title' }, ev.title, ev.status !== 'confirmed' ? h('span', { class: `badge ${ev.status}` }, ev.status) : null),
+      ...eventDetails(ev));
     $('#detail-dlg').showModal();
   }
 
-  $('#detail-edit').addEventListener('click', async () => {
-    $('#detail-dlg').close();
+  async function editEvent(ev) {
     try {
-      const full = await api(`/api/events/${detailEv.id}`);
-      openEditor(full);
+      openEditor(await api(`/api/events/${ev.id}`));
     } catch (err) { toast(err.message, true); }
-  });
+  }
 
-  $('#detail-delete').addEventListener('click', async () => {
-    const ev = detailEv;
+  $('#detail-edit').addEventListener('click', () => { $('#detail-dlg').close(); editEvent(detailEv); });
+  $('#detail-delete').addEventListener('click', () => deleteEvent(detailEv));
+
+  async function deleteEvent(ev) {
     let path = `/api/events/${ev.id}`;
     if (ev.recurrence !== 'none') {
       const onlyThis = confirm(`"${ev.title}" repeats.\n\nOK = remove only ${longDate(ev.occurrence)}\nCancel = choose whether to delete the whole series`);
@@ -301,11 +374,11 @@
     } else if (!confirm(`Delete "${ev.title}"? This can't be undone.`)) return;
     try {
       await api(path, { method: 'DELETE' });
-      $('#detail-dlg').close();
+      if ($('#detail-dlg').open) $('#detail-dlg').close();
       toast('Deleted');
       refresh();
     } catch (err) { toast(err.message, true); }
-  });
+  }
 
   // ---------- editor ----------
   const form = $('#edit-form');
@@ -512,17 +585,27 @@
     else if (state.view === 'week') c.setDate(c.getDate() + 7 * dir);
     else c.setDate(c.getDate() + 30 * dir);
     state.cursor = c;
+    state.selected = state.focusEv = null;
     refresh();
   }
   $('#prev').addEventListener('click', () => shift(-1));
   $('#next').addEventListener('click', () => shift(1));
-  $('#today').addEventListener('click', () => { state.cursor = new Date(); refresh(); });
+  $('#today').addEventListener('click', () => {
+    state.cursor = new Date();
+    if (state.view === 'month') selectDay(todayStr()); else refresh();
+  });
   $$('.seg button').forEach((b) => b.addEventListener('click', () => { state.view = b.dataset.view; saveView(); refresh(); }));
   $('#venue-filter').addEventListener('change', (e) => { state.venue = e.target.value; refresh(); });
   $('#category-filter').addEventListener('change', (e) => { state.category = e.target.value; refresh(); });
   $$('dialog [data-close]').forEach((b) => b.addEventListener('click', () => b.closest('dialog').close()));
   document.addEventListener('keydown', (e) => {
     if ($('dialog[open]') || $('#app').hidden || /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName)) return;
+    if (state.view === 'month' && state.selected && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Escape'].includes(e.key)) {
+      e.preventDefault();
+      if (e.key === 'Escape') return selectDay(state.selected);
+      const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
+      return selectDay(ymd(addDays(parseDay(state.selected), step)));
+    }
     if (e.key === 'ArrowLeft') shift(-1);
     else if (e.key === 'ArrowRight') shift(1);
     else if (e.key === 't') { state.cursor = new Date(); refresh(); }
