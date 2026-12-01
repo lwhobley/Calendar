@@ -1,0 +1,537 @@
+'use strict';
+(() => {
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+  const h = (tag, attrs = {}, ...kids) => {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'style') el.style.cssText = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+    for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : String(kid));
+    return el;
+  };
+
+  // ---------- date helpers (local wall-clock strings 'YYYY-MM-DDTHH:MM') ----------
+  const pad = (n) => String(n).padStart(2, '0');
+  const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const parseDay = (s) => { const [y, m, d] = s.slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d); };
+  const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+  const startOfWeek = (d) => addDays(d, -((d.getDay() + 6) % 7)); // Monday
+  const todayStr = () => ymd(new Date());
+  const time = (s) => {
+    const [hh, mm] = s.slice(11, 16).split(':').map(Number);
+    const ampm = hh >= 12 ? 'pm' : 'am';
+    const h12 = hh % 12 || 12;
+    return mm ? `${h12}:${pad(mm)}${ampm}` : `${h12}${ampm}`;
+  };
+  const longDate = (s) => parseDay(s).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const label = (cat) => cat.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()).replace(/^Dj\b/, 'DJ');
+
+  // ---------- state ----------
+  const state = {
+    view: (() => { try { return localStorage.getItem('view'); } catch { return null; } })() || 'month',
+    cursor: new Date(),
+    venue: '',
+    category: '',
+    venues: [],
+    config: null,
+    events: [],
+    editing: null, // { id, occurrence }
+  };
+
+  // ---------- api ----------
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: { 'X-Requested-With': 'enish-calendar', ...(opts.body ? { 'Content-Type': 'application/json' } : {}) },
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      credentials: 'same-origin',
+    });
+    if (res.status === 401 && path !== '/api/login' && path !== '/api/me/password') {
+      showSignin();
+      throw new Error('Your session has ended — please sign in again');
+    }
+    if (res.status === 204) return null;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data;
+  }
+
+  let toastTimer;
+  function toast(msg, warn = false) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.className = `toast show${warn ? ' warn' : ''}`;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (t.className = 'toast'), warn ? 6000 : 2500);
+  }
+
+  // ---------- sign in ----------
+  function showSignin() {
+    $('#app').hidden = true;
+    $('#signin').hidden = false;
+    $$('dialog[open]').forEach((d) => d.close());
+    $('#login-form [name=email]').focus();
+  }
+
+  $('#login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    $('#login-error').textContent = '';
+    try {
+      await api('/api/login', { method: 'POST', body: { email: f.email.value, password: f.password.value } });
+      f.password.value = '';
+      await boot();
+    } catch (err) {
+      $('#login-error').textContent = err.message;
+    }
+  });
+
+  async function boot() {
+    const s = await api('/api/session');
+    if (!s.user) return showSignin();
+    state.config = await api('/api/config');
+    document.body.classList.toggle('is-admin', state.config.user.role === 'admin');
+    $('#cal-name').textContent = state.config.calName;
+    document.title = state.config.calName;
+    $('#signin').hidden = true;
+    $('#app').hidden = false;
+
+    const catSel = $('#category-filter');
+    catSel.replaceChildren(h('option', { value: '' }, 'All categories'), ...state.config.categories.map((c) => h('option', { value: c }, label(c))));
+    $('#edit-form [name=category]').replaceChildren(...state.config.categories.map((c) => h('option', { value: c }, label(c))));
+    await loadVenues();
+    await refresh();
+  }
+
+  async function loadVenues() {
+    state.venues = await api('/api/venues');
+    const opts = (first) => [h('option', { value: '' }, first), ...state.venues.map((v) => h('option', { value: v.id }, v.name))];
+    $('#venue-filter').replaceChildren(...opts('All venues'));
+    $('#venue-filter').value = state.venue;
+    $('#edit-form [name=venue_id]').replaceChildren(...opts('— No venue —'));
+  }
+
+  // ---------- range & loading ----------
+  function visibleRange() {
+    const c = state.cursor;
+    if (state.view === 'month') {
+      const first = new Date(c.getFullYear(), c.getMonth(), 1);
+      const start = startOfWeek(first);
+      return { start, end: addDays(start, 42) };
+    }
+    if (state.view === 'week') {
+      const start = startOfWeek(c);
+      return { start, end: addDays(start, 7) };
+    }
+    const start = new Date(c.getFullYear(), c.getMonth(), c.getDate());
+    return { start, end: addDays(start, 60) };
+  }
+
+  function rangeLabel() {
+    const c = state.cursor;
+    if (state.view === 'month') return c.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    const { start, end } = visibleRange();
+    const last = addDays(end, -1);
+    const o = { day: 'numeric', month: 'short' };
+    return `${start.toLocaleDateString(undefined, o)} – ${last.toLocaleDateString(undefined, { ...o, year: 'numeric' })}`;
+  }
+
+  let loadSeq = 0;
+  async function refresh() {
+    const seq = ++loadSeq;
+    const { start, end } = visibleRange();
+    const q = new URLSearchParams({ from: ymd(start), to: ymd(end) });
+    if (state.venue) q.set('venue', state.venue);
+    if (state.category) q.set('category', state.category);
+    $('#range-label').textContent = rangeLabel();
+    $$('.seg button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.view === state.view)));
+    try {
+      const events = await api(`/api/events?${q}`);
+      if (seq !== loadSeq) return;
+      state.events = events;
+      render();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+
+  const colorOf = (ev) => ev.venue_color || 'var(--accent)';
+
+  function chip(ev, { showTime = true } = {}) {
+    return h('button', {
+      type: 'button',
+      class: `chip ${ev.status}`,
+      style: `--c:${colorOf(ev)}`,
+      title: `${ev.title}${ev.venue_name ? ` — ${ev.venue_name}` : ''}`,
+      onclick: (e) => { e.stopPropagation(); openDetail(ev); },
+    },
+    showTime && !ev.all_day ? h('span', { class: 't' }, time(ev.start)) : null,
+    h('span', { class: 'n' }, ev.title));
+  }
+
+  // Events that touch a given day (multi-day events appear on each day they span).
+  function eventsOn(dayStr) {
+    const dayStart = `${dayStr}T00:00`;
+    const dayEnd = `${ymd(addDays(parseDay(dayStr), 1))}T00:00`;
+    return state.events.filter((ev) => ev.start < dayEnd && ev.end > dayStart);
+  }
+
+  // ---------- views ----------
+  function render() {
+    const view = $('#view');
+    if (state.view === 'month') view.replaceChildren(renderMonth());
+    else if (state.view === 'week') view.replaceChildren(renderWeek());
+    else view.replaceChildren(renderList());
+  }
+
+  function renderMonth() {
+    const { start } = visibleRange();
+    const month = state.cursor.getMonth();
+    const today = todayStr();
+    const dows = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const cells = [];
+    for (let i = 0; i < 42; i++) {
+      const d = addDays(start, i);
+      const ds = ymd(d);
+      const evs = eventsOn(ds);
+      const max = 3;
+      cells.push(h('div', { class: `cell${d.getMonth() !== month ? ' other' : ''}${ds === today ? ' today' : ''}` },
+        h('button', { type: 'button', class: 'num', title: 'Add an event on this day', onclick: () => openEditor(null, ds) }, d.getDate()),
+        evs.slice(0, max).map((ev) => chip(ev)),
+        evs.length > max
+          ? h('button', { type: 'button', class: 'more', onclick: () => { state.view = 'week'; state.cursor = d; saveView(); refresh(); } }, `+${evs.length - max} more`)
+          : null));
+    }
+    return h('div', { class: 'month' },
+      h('div', { class: 'dow' }, dows.map((x) => h('div', {}, x))),
+      h('div', { class: 'weeks' }, cells));
+  }
+
+  function renderWeek() {
+    const { start } = visibleRange();
+    const today = todayStr();
+    const days = [];
+    for (let i = 0; i < 7; i++) {
+      const d = addDays(start, i);
+      const ds = ymd(d);
+      const evs = eventsOn(ds);
+      days.push(h('section', { class: `day${ds === today ? ' today' : ''}` },
+        h('h4', {}, d.toLocaleDateString(undefined, { weekday: 'short' }), h('b', {}, d.getDate())),
+        evs.length ? evs.map((ev) => {
+          const c = chip(ev, { showTime: false });
+          c.prepend(h('span', { class: 't' }, ev.all_day ? 'All day' : `${time(ev.start)} – ${time(ev.end)}`));
+          if (ev.venue_name) c.append(h('span', { class: 't' }, ev.venue_name));
+          return c;
+        }) : null,
+        h('button', { type: 'button', class: 'more', onclick: () => openEditor(null, ds) }, '+ Add')));
+    }
+    return h('div', { class: 'week' }, days);
+  }
+
+  function renderList() {
+    if (!state.events.length) {
+      return h('div', { class: 'empty' }, 'Nothing scheduled in the next 60 days.', h('br'),
+        h('button', { type: 'button', class: 'btn primary', style: 'margin-top:12px', onclick: () => openEditor(null, ymd(state.cursor)) }, '+ Add an event'));
+    }
+    const groups = new Map();
+    for (const ev of state.events) {
+      const k = ev.start.slice(0, 10);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(ev);
+    }
+    return h('div', { class: 'list' }, [...groups].map(([day, evs]) => h('section', {},
+      h('h3', {}, longDate(day)),
+      evs.map((ev) => h('button', { type: 'button', class: 'item', style: `--c:${colorOf(ev)}`, onclick: () => openDetail(ev) },
+        h('div', { class: 'when' }, ev.all_day ? 'All day' : `${time(ev.start)} – ${time(ev.end)}`),
+        h('div', { class: 'what' },
+          h('b', {}, ev.title),
+          ev.status !== 'confirmed' ? h('span', { class: `badge ${ev.status}` }, ev.status) : null,
+          h('div', { class: 'meta' }, [ev.venue_name, label(ev.category), ev.recurrence !== 'none' ? `Repeats ${ev.recurrence}` : null].filter(Boolean).join(' · '))))))));
+  }
+
+  // ---------- detail ----------
+  let detailEv = null;
+  function openDetail(ev) {
+    detailEv = ev;
+    const row = (k, v) => (v ? h('div', { class: 'detail-row' }, h('span', { class: 'k' }, k), h('span', {}, v)) : null);
+    const when = ev.all_day
+      ? (ev.start.slice(0, 10) === ev.end.slice(0, 10) ? `${longDate(ev.start)} (all day)` : `${longDate(ev.start)} – ${longDate(ev.end)}`)
+      : ev.start.slice(0, 10) === ev.end.slice(0, 10)
+        ? `${longDate(ev.start)}, ${time(ev.start)} – ${time(ev.end)}`
+        : `${longDate(ev.start)} ${time(ev.start)} – ${longDate(ev.end)} ${time(ev.end)}`;
+    const audit = [
+      ev.created_by_name ? `Added by ${ev.created_by_name}` : null,
+      ev.updated_by_name && ev.updated_at !== ev.created_at ? `last edited by ${ev.updated_by_name}` : null,
+    ].filter(Boolean).join(', ');
+    $('#detail-body').replaceChildren(...[
+      h('h3', { class: 'detail-title' }, ev.title, ev.status !== 'confirmed' ? h('span', { class: `badge ${ev.status}` }, ev.status) : null),
+      row('When', when),
+      row('Repeats', ev.recurrence !== 'none' ? `${label(ev.recurrence)}${ev.recur_until ? ` until ${longDate(ev.recur_until)}` : ''}` : null),
+      row('Venue', ev.venue_name ? h('span', {}, h('span', { class: 'dot', style: `--c:${colorOf(ev)}` }), ev.venue_name, ev.venue_address ? ` — ${ev.venue_address}` : '') : null),
+      row('Category', label(ev.category)),
+      row('Capacity', ev.capacity != null ? String(ev.capacity) : null),
+      row('Tickets', ev.ticket_url ? h('a', { href: ev.ticket_url, target: '_blank', rel: 'noopener noreferrer' }, ev.ticket_url) : null),
+      row('Contact', ev.contact),
+      h('div', { class: 'detail-desc' }, ev.description || ''),
+      audit ? h('p', { class: 'muted small' }, audit) : null,
+    ].filter(Boolean));
+    $('#detail-dlg').showModal();
+  }
+
+  $('#detail-edit').addEventListener('click', async () => {
+    $('#detail-dlg').close();
+    try {
+      const full = await api(`/api/events/${detailEv.id}`);
+      openEditor(full);
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $('#detail-delete').addEventListener('click', async () => {
+    const ev = detailEv;
+    let path = `/api/events/${ev.id}`;
+    if (ev.recurrence !== 'none') {
+      const onlyThis = confirm(`"${ev.title}" repeats.\n\nOK = remove only ${longDate(ev.occurrence)}\nCancel = choose whether to delete the whole series`);
+      if (onlyThis) path += `?occurrence=${ev.occurrence}`;
+      else if (!confirm(`Delete every occurrence of "${ev.title}"? This can't be undone.`)) return;
+    } else if (!confirm(`Delete "${ev.title}"? This can't be undone.`)) return;
+    try {
+      await api(path, { method: 'DELETE' });
+      $('#detail-dlg').close();
+      toast('Deleted');
+      refresh();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  // ---------- editor ----------
+  const form = $('#edit-form');
+  const syncFormState = () => {
+    const allDay = form.all_day.checked;
+    for (const name of ['start', 'end']) {
+      const input = form[name];
+      const v = input.value;
+      input.type = allDay ? 'date' : 'datetime-local';
+      if (v) input.value = allDay ? v.slice(0, 10) : (v.length === 10 ? `${v}T${name === 'start' ? '19:00' : '23:00'}` : v);
+    }
+    $$('.recur-only', form).forEach((el) => (el.style.display = form.recurrence.value === 'none' ? 'none' : ''));
+  };
+  form.all_day.addEventListener('change', syncFormState);
+  form.recurrence.addEventListener('change', syncFormState);
+  // Keep end after start when start moves.
+  form.start.addEventListener('change', () => {
+    if (form.end.value && form.end.value <= form.start.value) {
+      if (form.all_day.checked) form.end.value = form.start.value;
+      else {
+        const d = new Date(form.start.value);
+        d.setHours(d.getHours() + 3);
+        form.end.value = `${ymd(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      }
+    }
+  });
+
+  function openEditor(ev, day) {
+    state.editing = ev;
+    form.reset();
+    $('#edit-error').textContent = '';
+    $('#edit-title').textContent = ev ? 'Edit event' : 'New event';
+    const d = day || todayStr();
+    const v = ev || {
+      title: '', venue_id: state.venue || (state.venues.length === 1 ? state.venues[0].id : ''), category: state.category || 'other',
+      all_day: false, start: `${d}T19:00`, end: `${d}T23:00`, recurrence: 'none', recur_until: '',
+      status: 'confirmed', description: '', ticket_url: '', capacity: '', contact: '',
+    };
+    form.all_day.checked = !!v.all_day;
+    form.start.type = form.end.type = v.all_day ? 'date' : 'datetime-local';
+    for (const k of ['title', 'venue_id', 'category', 'recurrence', 'recur_until', 'status', 'description', 'ticket_url', 'capacity', 'contact']) {
+      form[k].value = v[k] ?? '';
+    }
+    form.start.value = v.all_day ? v.start.slice(0, 10) : v.start;
+    form.end.value = v.all_day ? v.end.slice(0, 10) : v.end;
+    syncFormState();
+    $('#edit-dlg').showModal();
+    form.title.focus();
+  }
+
+  $('#new-btn').addEventListener('click', () => openEditor(null, state.view === 'month' ? null : ymd(state.cursor)));
+
+  form.addEventListener('submit', async (e) => {
+    if (e.submitter?.value !== 'save') return; // cancel closes the dialog
+    e.preventDefault();
+    if (!form.reportValidity()) return;
+    const body = {
+      title: form.title.value,
+      venue_id: form.venue_id.value || null,
+      category: form.category.value,
+      all_day: form.all_day.checked,
+      start: form.start.value,
+      end: form.end.value,
+      recurrence: form.recurrence.value,
+      recur_until: form.recur_until.value || null,
+      status: form.status.value,
+      description: form.description.value,
+      ticket_url: form.ticket_url.value,
+      capacity: form.capacity.value,
+      contact: form.contact.value,
+      exdates: state.editing?.exdates || [],
+    };
+    const btn = $('#edit-save');
+    btn.disabled = true;
+    try {
+      const r = state.editing
+        ? await api(`/api/events/${state.editing.id}`, { method: 'PUT', body })
+        : await api('/api/events', { method: 'POST', body });
+      $('#edit-dlg').close();
+      if (r.conflicts?.length) {
+        const c = r.conflicts[0];
+        toast(`Saved, but it overlaps with "${c.title}" (${longDate(c.start)} ${time(c.start)})${r.conflicts.length > 1 ? ` and ${r.conflicts.length - 1} more` : ''} at the same venue`, true);
+      } else toast('Saved');
+      refresh();
+    } catch (err) {
+      $('#edit-error').textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // ---------- venues ----------
+  function renderVenues() {
+    $('#venue-list').replaceChildren(...state.venues.map((v) => h('li', {},
+      h('input', {
+        type: 'color', value: v.color, 'aria-label': `Colour for ${v.name}`,
+        onchange: async (e) => {
+          try { await api(`/api/venues/${v.id}`, { method: 'PUT', body: { ...v, color: e.target.value } }); await loadVenues(); refresh(); } catch (err) { toast(err.message, true); }
+        },
+      }),
+      h('div', { class: 'grow' }, h('div', {}, v.name), v.address ? h('div', { class: 'addr' }, v.address) : null),
+      h('button', {
+        type: 'button', class: 'btn danger small-btn', style: 'margin:0',
+        onclick: async () => {
+          if (!confirm(`Remove venue "${v.name}"? Its events stay on the calendar without a venue.`)) return;
+          try { await api(`/api/venues/${v.id}`, { method: 'DELETE' }); await loadVenues(); renderVenues(); refresh(); } catch (err) { toast(err.message, true); }
+        },
+      }, 'Remove'))));
+  }
+  $('#venues-btn').addEventListener('click', () => { $('#venue-error').textContent = ''; renderVenues(); $('#venues-dlg').showModal(); });
+  $('#venue-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    $('#venue-error').textContent = '';
+    try {
+      await api('/api/venues', { method: 'POST', body: { name: f.name.value, address: f.address.value, color: f.color.value } });
+      f.reset();
+      await loadVenues();
+      renderVenues();
+    } catch (err) { $('#venue-error').textContent = err.message; }
+  });
+
+  // ---------- account ----------
+  const feedUrl = (token) => `${location.origin}/calendar/${token}.ics`;
+  $('#account-btn').addEventListener('click', () => {
+    const u = state.config.user;
+    $('#account-who').textContent = `${u.name} · ${u.email} · ${u.role === 'admin' ? 'Admin' : 'Manager'}`;
+    $('#feed-url').value = feedUrl(state.config.feedToken);
+    $('#pw-error').textContent = '';
+    $('#account-dlg').showModal();
+  });
+  $('#feed-copy').addEventListener('click', async () => {
+    const input = $('#feed-url');
+    try { await navigator.clipboard.writeText(input.value); } catch { input.select(); document.execCommand('copy'); }
+    toast('Link copied');
+  });
+  $('#feed-reset').addEventListener('click', async () => {
+    if (!confirm('Reset your calendar link? Calendar apps using the old link will stop updating until you add the new one.')) return;
+    try {
+      const r = await api('/api/me/feed-token', { method: 'POST', body: {} });
+      state.config.feedToken = r.feedToken;
+      $('#feed-url').value = feedUrl(r.feedToken);
+      toast('New link created');
+    } catch (err) { toast(err.message, true); }
+  });
+  $('#pw-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    $('#pw-error').textContent = '';
+    try {
+      await api('/api/me/password', { method: 'POST', body: { current: f.current.value, next: f.next.value } });
+      f.reset();
+      toast('Password updated — other devices have been signed out');
+    } catch (err) { $('#pw-error').textContent = err.message; }
+  });
+  $('#logout-btn').addEventListener('click', async () => {
+    await api('/api/logout', { method: 'POST', body: {} }).catch(() => {});
+    showSignin();
+  });
+
+  // ---------- staff (admin) ----------
+  async function renderStaff() {
+    const users = await api('/api/users');
+    const me = state.config.user;
+    $('#staff-list').replaceChildren(...users.map((u) => h('li', {},
+      h('div', { class: 'grow' }, h('div', {}, u.name, u.role === 'admin' ? h('span', { class: 'badge' }, 'admin') : null), h('div', { class: 'addr' }, u.email)),
+      h('button', {
+        type: 'button', class: 'btn ghost small-btn', style: 'margin:0',
+        onclick: async () => {
+          const pw = prompt(`New temporary password for ${u.name} (10+ characters):`);
+          if (!pw) return;
+          try { await api(`/api/users/${u.id}`, { method: 'PUT', body: { password: pw } }); toast(`Password reset for ${u.name}`); } catch (err) { toast(err.message, true); }
+        },
+      }, 'Reset password'),
+      u.id === me.id ? null : h('button', {
+        type: 'button', class: 'btn danger small-btn', style: 'margin:0',
+        onclick: async () => {
+          if (!confirm(`Remove ${u.name}'s access? Their events stay on the calendar.`)) return;
+          try { await api(`/api/users/${u.id}`, { method: 'DELETE' }); renderStaff(); } catch (err) { toast(err.message, true); }
+        },
+      }, 'Remove'))));
+  }
+  $('#staff-btn').addEventListener('click', async () => {
+    $('#staff-error').textContent = '';
+    try { await renderStaff(); $('#staff-dlg').showModal(); } catch (err) { toast(err.message, true); }
+  });
+  $('#staff-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    $('#staff-error').textContent = '';
+    try {
+      await api('/api/users', { method: 'POST', body: { name: f.name.value, email: f.email.value, password: f.password.value, role: f.role.value } });
+      toast(`Account created for ${f.name.value}. Share their temporary password with them privately.`);
+      f.reset();
+      renderStaff();
+    } catch (err) { $('#staff-error').textContent = err.message; }
+  });
+
+  // ---------- toolbar ----------
+  const saveView = () => { try { localStorage.setItem('view', state.view); } catch { /* private mode */ } };
+  function shift(dir) {
+    const c = new Date(state.cursor);
+    if (state.view === 'month') { c.setDate(1); c.setMonth(c.getMonth() + dir); }
+    else if (state.view === 'week') c.setDate(c.getDate() + 7 * dir);
+    else c.setDate(c.getDate() + 30 * dir);
+    state.cursor = c;
+    refresh();
+  }
+  $('#prev').addEventListener('click', () => shift(-1));
+  $('#next').addEventListener('click', () => shift(1));
+  $('#today').addEventListener('click', () => { state.cursor = new Date(); refresh(); });
+  $$('.seg button').forEach((b) => b.addEventListener('click', () => { state.view = b.dataset.view; saveView(); refresh(); }));
+  $('#venue-filter').addEventListener('change', (e) => { state.venue = e.target.value; refresh(); });
+  $('#category-filter').addEventListener('change', (e) => { state.category = e.target.value; refresh(); });
+  $$('dialog [data-close]').forEach((b) => b.addEventListener('click', () => b.closest('dialog').close()));
+  document.addEventListener('keydown', (e) => {
+    if ($('dialog[open]') || $('#app').hidden || /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName)) return;
+    if (e.key === 'ArrowLeft') shift(-1);
+    else if (e.key === 'ArrowRight') shift(1);
+    else if (e.key === 't') { state.cursor = new Date(); refresh(); }
+    else if (e.key === 'n') { e.preventDefault(); openEditor(null); }
+  });
+  // Pick up changes other managers make while this tab is open.
+  setInterval(() => { if (!document.hidden && !$('#app').hidden && !$('dialog[open]')) refresh(); }, 60e3);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('#app').hidden) refresh(); });
+
+  if (!['month', 'week', 'list'].includes(state.view)) state.view = 'month';
+  boot().catch((err) => { showSignin(); $('#login-error').textContent = err.message; });
+})();

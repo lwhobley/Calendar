@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Enish Events</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <section id="signin" class="signin" hidden>
+    <form id="login-form" class="signin-card">
+      <span class="logo" aria-hidden="true">E</span>
+      <h1>Enish Events</h1>
+      <p class="muted">Management calendar — staff sign in</p>
+      <label>Email<input name="email" type="email" autocomplete="username" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <p class="form-error" id="login-error" role="alert"></p>
+      <button class="btn primary block" type="submit">Sign in</button>
+      <p class="muted small">Need access? Ask an admin to create an account for you.</p>
+    </form>
+  </section>
+
+  <div id="app" hidden>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">E</span>
+      <div>
+        <h1 id="cal-name">Enish Events</h1>
+        <p class="sub">Management shared calendar</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button class="btn ghost" id="venues-btn" type="button">Venues</button>
+      <button class="btn ghost admin-only" id="staff-btn" type="button">Staff</button>
+      <button class="btn ghost" id="account-btn" type="button">Account</button>
+      <button class="btn primary" id="new-btn" type="button">+ New event</button>
+    </div>
+  </header>
+
+  <section class="toolbar">
+    <div class="nav">
+      <button class="btn icon" id="prev" type="button" aria-label="Previous">‹</button>
+      <button class="btn ghost" id="today" type="button">Today</button>
+      <button class="btn icon" id="next" type="button" aria-label="Next">›</button>
+      <h2 id="range-label" aria-live="polite"></h2>
+    </div>
+    <div class="filters">
+      <select id="venue-filter" aria-label="Venue"><option value="">All venues</option></select>
+      <select id="category-filter" aria-label="Category"><option value="">All categories</option></select>
+      <div class="seg" role="tablist" aria-label="View">
+        <button type="button" data-view="month" role="tab">Month</button>
+        <button type="button" data-view="week" role="tab">Week</button>
+        <button type="button" data-view="list" role="tab">List</button>
+      </div>
+    </div>
+  </section>
+
+  <main id="view" class="view"></main>
+
+  <!-- Event details -->
+  <dialog id="detail-dlg" class="dlg">
+    <div class="dlg-body" id="detail-body"></div>
+    <div class="dlg-actions">
+      <button class="btn danger" id="detail-delete" type="button">Delete</button>
+      <span class="spacer"></span>
+      <button class="btn ghost" data-close type="button">Close</button>
+      <button class="btn primary" id="detail-edit" type="button">Edit</button>
+    </div>
+  </dialog>
+
+  <!-- Event editor -->
+  <dialog id="edit-dlg" class="dlg wide">
+    <form id="edit-form" method="dialog" novalidate>
+      <h3 id="edit-title">New event</h3>
+      <div class="grid">
+        <label class="full">Title<input name="title" required maxlength="200"></label>
+        <label>Venue<select name="venue_id"></select></label>
+        <label>Category<select name="category"></select></label>
+        <label class="check full"><input type="checkbox" name="all_day"> All-day event</label>
+        <label>Starts<input name="start" type="datetime-local" required></label>
+        <label>Ends<input name="end" type="datetime-local" required></label>
+        <label>Repeats
+          <select name="recurrence">
+            <option value="none">Does not repeat</option>
+            <option value="weekly">Weekly</option>
+            <option value="monthly">Monthly (same date)</option>
+          </select>
+        </label>
+        <label class="recur-only">Until (optional)<input name="recur_until" type="date"></label>
+        <label>Status
+          <select name="status">
+            <option value="confirmed">Confirmed</option>
+            <option value="tentative">Tentative / on hold</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
+        </label>
+        <label class="full">Description<textarea name="description" rows="4" maxlength="5000"></textarea></label>
+        <label>Ticket / booking link<input name="ticket_url" type="url" placeholder="https://"></label>
+        <label>Capacity<input name="capacity" type="number" min="0" step="1"></label>
+        <label class="full">Contact / organiser<input name="contact" maxlength="200" placeholder="Name, phone or email of the organiser"></label>
+      </div>
+      <p class="form-error" id="edit-error" role="alert"></p>
+      <div class="dlg-actions">
+        <span class="spacer"></span>
+        <button class="btn ghost" value="cancel" formnovalidate type="submit">Cancel</button>
+        <button class="btn primary" id="edit-save" value="save" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Account -->
+  <dialog id="account-dlg" class="dlg">
+    <h3>Your account</h3>
+    <p id="account-who" class="muted"></p>
+
+    <h4>Add to your phone or calendar app</h4>
+    <p class="small muted">This private link shows the shared calendar in Google Calendar ("Other calendars → From URL"), Apple Calendar ("File → New Calendar Subscription") or Outlook ("Add calendar → Subscribe from web"). Don't share it. If it leaks, reset it.</p>
+    <div class="copy-row"><input id="feed-url" readonly aria-label="Private calendar link"><button class="btn primary" id="feed-copy" type="button">Copy</button></div>
+    <button class="btn ghost small-btn" id="feed-reset" type="button">Reset link</button>
+
+    <h4>Change password</h4>
+    <form id="pw-form" class="stack">
+      <input name="current" type="password" placeholder="Current password" autocomplete="current-password" required>
+      <input name="next" type="password" placeholder="New password (10+ characters)" autocomplete="new-password" minlength="10" required>
+      <button class="btn ghost" type="submit">Update password</button>
+    </form>
+    <p class="form-error" id="pw-error" role="alert"></p>
+
+    <div class="dlg-actions">
+      <button class="btn danger" id="logout-btn" type="button">Sign out</button>
+      <span class="spacer"></span>
+      <button class="btn ghost" data-close type="button">Done</button>
+    </div>
+  </dialog>
+
+  <!-- Staff accounts (admins) -->
+  <dialog id="staff-dlg" class="dlg">
+    <h3>Staff accounts</h3>
+    <ul id="staff-list" class="venue-list"></ul>
+    <h4>Add a manager</h4>
+    <form id="staff-form" class="grid">
+      <label>Name<input name="name" required maxlength="120"></label>
+      <label>Email<input name="email" type="email" required></label>
+      <label>Temporary password<input name="password" type="text" minlength="10" required autocomplete="off"></label>
+      <label>Role
+        <select name="role"><option value="manager">Manager</option><option value="admin">Admin (can manage staff)</option></select>
+      </label>
+      <div class="full"><button class="btn primary" type="submit">Create account</button></div>
+    </form>
+    <p class="form-error" id="staff-error" role="alert"></p>
+    <div class="dlg-actions"><span class="spacer"></span><button class="btn ghost" data-close type="button">Done</button></div>
+  </dialog>
+
+  <!-- Venues -->
+  <dialog id="venues-dlg" class="dlg">
+    <h3>Venues</h3>
+    <ul id="venue-list" class="venue-list"></ul>
+    <form id="venue-form" class="venue-form">
+      <input name="name" placeholder="Venue name" required maxlength="120">
+      <input name="address" placeholder="Address (optional)" maxlength="300">
+      <input name="color" type="color" value="#2f6f4f" aria-label="Colour">
+      <button class="btn primary" type="submit">Add</button>
+    </form>
+    <p class="form-error" id="venue-error" role="alert"></p>
+    <div class="dlg-actions"><span class="spacer"></span><button class="btn ghost" data-close type="button">Done</button></div>
+  </dialog>
+
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

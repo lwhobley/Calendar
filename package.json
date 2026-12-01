@@ -1,0 +1,16 @@
+{
+  "name": "enish-calendar",
+  "version": "1.0.0",
+  "description": "Centralized event calendar for Enish",
+  "main": "src/server.js",
+  "type": "commonjs",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}
