@@ -42,6 +42,7 @@
     <div class="top-actions">
       <button class="btn ghost" id="venues-btn" type="button">Venues</button>
       <button class="btn ghost admin-only" id="staff-btn" type="button">Staff</button>
+      <button class="btn ghost" id="sync-btn" type="button">Sync to phone</button>
       <button class="btn ghost" id="account-btn" type="button">Account</button>
       <button class="btn primary" id="new-btn" type="button">+ New event</button>
     </div>
@@ -118,15 +119,58 @@
     </form>
   </dialog>
 
+  <!-- Sync to iPhone / Google / Outlook -->
+  <dialog id="sync-dlg" class="dlg">
+    <h3 tabindex="-1" autofocus>Sync to your calendar app</h3>
+    <p class="muted small">Adds the shared calendar to your phone or computer. New events and changes appear there automatically. Make edits here; the calendar app shows a read-only copy.</p>
+
+    <label class="sync-filter">Include
+      <select id="sync-venue"><option value="">All venues</option></select>
+    </label>
+
+    <div class="sync-options">
+      <a class="sync-option" id="sync-apple" href="#">
+        <span class="sync-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M16.4 12.6c0-2.4 2-3.6 2.1-3.7-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.7.9-.8 0-1.9-.9-3.2-.8-1.6 0-3.1 1-4 2.4-1.7 3-.4 7.3 1.2 9.7.8 1.2 1.8 2.5 3 2.4 1.2 0 1.7-.8 3.1-.8 1.5 0 1.9.8 3.2.8 1.3 0 2.2-1.2 3-2.4.9-1.4 1.3-2.7 1.3-2.8-.1 0-2.5-1-2.5-3.8zM14 5.4c.7-.8 1.1-1.9 1-3-1 0-2.1.7-2.8 1.5-.6.7-1.2 1.8-1 2.9 1.1.1 2.1-.6 2.8-1.4z"/></svg>
+        </span>
+        <span><b>iPhone, iPad &amp; Mac</b><small>Opens Apple Calendar. Tap <i>Subscribe</i>, then <i>Add</i>.</small></span>
+      </a>
+      <a class="sync-option" id="sync-google" href="#" target="_blank" rel="noopener noreferrer">
+        <span class="sync-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22"><path fill="#4285F4" d="M21.6 12.2c0-.7-.1-1.4-.2-2H12v3.8h5.4a4.6 4.6 0 0 1-2 3v2.5h3.2c1.9-1.7 3-4.3 3-7.3z"/><path fill="#34A853" d="M12 22c2.7 0 5-.9 6.6-2.4l-3.2-2.5c-.9.6-2 1-3.4 1-2.6 0-4.8-1.8-5.6-4.1H3.1v2.6A10 10 0 0 0 12 22z"/><path fill="#FBBC05" d="M6.4 14c-.2-.6-.3-1.3-.3-2s.1-1.4.3-2V7.4H3.1a10 10 0 0 0 0 9.2L6.4 14z"/><path fill="#EA4335" d="M12 6c1.5 0 2.8.5 3.8 1.5l2.9-2.9A10 10 0 0 0 3.1 7.4L6.4 10C7.2 7.7 9.4 6 12 6z"/></svg>
+        </span>
+        <span><b>Google Calendar</b><small>Opens Google Calendar. Click <i>Add</i>. It also shows on Android phones signed in to that Google account.</small></span>
+      </a>
+      <a class="sync-option" id="sync-outlook" href="#" target="_blank" rel="noopener noreferrer">
+        <span class="sync-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22"><rect x="2" y="4" width="20" height="16" rx="3" fill="#0A64C8"/><circle cx="9" cy="12" r="3.4" fill="none" stroke="#fff" stroke-width="2"/><path d="M14 9h5M14 12h5M14 15h5" stroke="#fff" stroke-width="1.5"/></svg>
+        </span>
+        <span><b>Outlook</b><small>Outlook.com or Microsoft 365 on the web.</small></span>
+      </a>
+    </div>
+
+    <details class="sync-more">
+      <summary>Other apps, or adding it by hand</summary>
+      <p class="small muted">Copy this link and add it as a <i>subscription</i> / <i>calendar from URL</i>. On iPhone: Settings → Calendar → Accounts → Add Account → Other → Add Subscribed Calendar. In Google Calendar on a computer: Other calendars → + → From URL.</p>
+      <div class="copy-row"><input id="feed-url" readonly aria-label="Private calendar link"><button class="btn primary" id="feed-copy" type="button">Copy</button></div>
+    </details>
+
+    <div class="sync-notes small muted">
+      <p><b>How fast do changes show up?</b> Apple devices check every 15 minutes or so (Settings → Calendar → Accounts → Fetch New Data). Google refreshes subscribed calendars on its own schedule, usually every few hours, and this can't be sped up.</p>
+      <p><b>Keep this link private.</b> Anyone who has it can see the calendar without signing in. If it gets shared by mistake, reset it. Apps using the old link then stop updating, and you add the new one.</p>
+    </div>
+
+    <div class="dlg-actions">
+      <button class="btn danger" id="feed-reset" type="button">Reset link</button>
+      <span class="spacer"></span>
+      <button class="btn ghost" data-close type="button">Done</button>
+    </div>
+  </dialog>
+
   <!-- Account -->
   <dialog id="account-dlg" class="dlg">
     <h3>Your account</h3>
     <p id="account-who" class="muted"></p>
-
-    <h4>Add to your phone or calendar app</h4>
-    <p class="small muted">This private link shows the shared calendar in Google Calendar ("Other calendars → From URL"), Apple Calendar ("File → New Calendar Subscription") or Outlook ("Add calendar → Subscribe from web"). Don't share it. If it leaks, reset it.</p>
-    <div class="copy-row"><input id="feed-url" readonly aria-label="Private calendar link"><button class="btn primary" id="feed-copy" type="button">Copy</button></div>
-    <button class="btn ghost small-btn" id="feed-reset" type="button">Reset link</button>
 
     <h4>Change password</h4>
     <form id="pw-form" class="stack">

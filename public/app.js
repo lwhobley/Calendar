@@ -517,14 +517,37 @@
   });
 
   // ---------- account ----------
-  const feedUrl = (token) => `${location.origin}/calendar/${token}.ics`;
   $('#account-btn').addEventListener('click', () => {
     const u = state.config.user;
     $('#account-who').textContent = `${u.name} · ${u.email} · ${u.role === 'admin' ? 'Admin' : 'Manager'}`;
-    $('#feed-url').value = feedUrl(state.config.feedToken);
     $('#pw-error').textContent = '';
     $('#account-dlg').showModal();
   });
+
+  // ---------- sync to iPhone / Google / Outlook ----------
+  function feedUrl(token) {
+    const venue = $('#sync-venue').value;
+    return `${location.origin}/calendar/${token}.ics${venue ? `?venue=${encodeURIComponent(venue)}` : ''}`;
+  }
+  function updateSyncLinks() {
+    const https = feedUrl(state.config.feedToken);
+    const webcal = https.replace(/^https?:/, 'webcal:');
+    const venue = state.venues.find((v) => String(v.id) === $('#sync-venue').value);
+    const name = [state.config.calName, venue?.name].filter(Boolean).join(' – ');
+    $('#feed-url').value = https;
+    $('#sync-apple').href = webcal;
+    $('#sync-google').href = `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcal)}`;
+    $('#sync-outlook').href = `https://outlook.live.com/calendar/0/addfromweb?url=${encodeURIComponent(https)}&name=${encodeURIComponent(name)}`;
+  }
+  $('#sync-btn').addEventListener('click', () => {
+    const sel = $('#sync-venue');
+    const keep = sel.value;
+    sel.replaceChildren(h('option', { value: '' }, 'All venues'), ...state.venues.map((v) => h('option', { value: v.id }, `Only ${v.name}`)));
+    sel.value = state.venues.some((v) => String(v.id) === keep) ? keep : '';
+    updateSyncLinks();
+    $('#sync-dlg').showModal();
+  });
+  $('#sync-venue').addEventListener('change', updateSyncLinks);
   $('#feed-copy').addEventListener('click', async () => {
     const input = $('#feed-url');
     try { await navigator.clipboard.writeText(input.value); } catch { input.select(); document.execCommand('copy'); }
@@ -535,8 +558,8 @@
     try {
       const r = await api('/api/me/feed-token', { method: 'POST', body: {} });
       state.config.feedToken = r.feedToken;
-      $('#feed-url').value = feedUrl(r.feedToken);
-      toast('New link created');
+      updateSyncLinks();
+      toast('New link created. Add it to your calendar apps again.');
     } catch (err) { toast(err.message, true); }
   });
   $('#pw-form').addEventListener('submit', async (e) => {

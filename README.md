@@ -12,7 +12,7 @@ account and sees and edits the same calendar. Nothing is visible without signing
 - **Status.** Confirmed, Tentative / on hold, or Cancelled.
 - **Venues.** Add as many as you need, each with its own colour on the calendar.
 - **Staff accounts.** Admins add and remove managers and reset passwords. Removing someone signs them out immediately.
-- **Phone and calendar sync.** Each manager has a private subscription link for Google, Apple or Outlook calendar, and can reset it if it leaks.
+- **Sync to iPhone, Google Calendar and Outlook.** "Sync to phone" adds the shared calendar in one tap (Apple Calendar subscription, Google "add by URL", Outlook "add from web"), either for all venues or just one. It is a read-only copy that updates automatically: Apple checks about every 15 minutes, Google every few hours. Each manager has a private link they can reset if it leaks.
 - The page refreshes every minute, so you see changes other managers make.
 
 ## Running it

@@ -192,9 +192,13 @@ export function createApp({ db, sessionSecret, bootstrapAdmin, tz = 'Europe/Lond
     let sql = `${EVENT_SELECT} WHERE e.status != 'cancelled'`;
     const params = [];
     const venue = c.req.query('venue');
+    const category = c.req.query('category');
     if (venue) { sql += ' AND e.venue_id = ?'; params.push(Number(venue)); }
+    if (category) { sql += ' AND e.category = ?'; params.push(category); }
     sql += ' ORDER BY e.start';
-    const ics = toIcs(await db.all(sql, params), { calName, tz, host: new URL(c.req.url).hostname });
+    const vname = venue && (await db.get('SELECT name FROM venues WHERE id = ?', [Number(venue)]))?.name;
+    const name = [calName, vname, category && category.replace(/-/g, ' ')].filter(Boolean).join(' – ');
+    const ics = toIcs(await db.all(sql, params), { calName: name, tz });
     return c.body(ics, 200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'private, max-age=300' });
   });
 

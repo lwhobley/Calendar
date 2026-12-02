@@ -211,3 +211,39 @@ test('login locks for a minute after 5 wrong passwords', async () => {
     s.close();
   }
 });
+
+test('feed is subscription-ready for Apple / Google / Outlook', async () => {
+  const c = await signedIn();
+  const { feedToken } = (await c('GET', '/api/config')).data;
+  const venue = (await c('POST', '/api/venues', { name: 'Feed Lounge', color: '#123456' })).data;
+  const ev = (await c('POST', '/api/events', {
+    title: 'Feed test, with; specials', venue_id: venue.id, start: '2027-06-05T20:00', end: '2027-06-06T01:00', contact: 'Ola',
+  })).data.event;
+
+  const get = async (q = '') => {
+    const r = await fetch(`${base}/calendar/${feedToken}.ics${q}`);
+    assert.equal(r.status, 200);
+    assert.match(r.headers.get('content-type'), /^text\/calendar/);
+    return r.text();
+  };
+  const body = await get();
+  for (const re of [/BEGIN:VTIMEZONE\r\nTZID:Europe\/London/, /REFRESH-INTERVAL;VALUE=DURATION:PT15M/, /X-PUBLISHED-TTL:PT15M/,
+    /DTSTART;TZID=Europe\/London:20270605T200000/, /SUMMARY:Feed test\\, with\\; specials/, /LOCATION:Feed Lounge/,
+    new RegExp(`UID:enish-event-${ev.id}@enish-calendar`)]) assert.match(body, re);
+  assert.ok(body.split('\r\n').every((l) => new TextEncoder().encode(l).length <= 75), 'lines are folded');
+
+  // Editing bumps SEQUENCE so subscribed calendars replace their copy.
+  const seq = (txt) => Number(new RegExp(`UID:enish-event-${ev.id}@enish-calendar\\r\\n(?:.*\\r\\n)*?SEQUENCE:(\\d+)`).exec(txt)[1]);
+  const before = seq(body);
+  await new Promise((r) => setTimeout(r, 1100));
+  await c('PUT', `/api/events/${ev.id}`, { ...ev, title: 'Feed test renamed' });
+  const after = await get();
+  assert.ok(seq(after) > before, 'sequence increases');
+  assert.match(after, /SUMMARY:Feed test renamed/);
+
+  // Venue filter
+  const only = await get(`?venue=${venue.id}`);
+  assert.match(only, /X-WR-CALNAME:Enish Events – Feed Lounge/);
+  assert.match(only, /Feed test renamed/);
+  assert.doesNotMatch(only, /Afrobeats Night/);
+});

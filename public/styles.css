@@ -209,7 +209,9 @@ body:not(.is-admin) .admin-only { display: none !important; }
 .dlg {
   border: 1px solid var(--line); border-radius: 16px; padding: 22px; background: var(--surface); color: var(--text);
   width: min(560px, calc(100vw - 32px)); box-shadow: var(--shadow);
+  max-height: calc(100dvh - 32px); overflow-y: auto; overscroll-behavior: contain;
 }
+.dlg h3[tabindex="-1"]:focus { outline: none; }
 .dlg.wide { width: min(720px, calc(100vw - 32px)); }
 .dlg.narrow { width: min(440px, calc(100vw - 32px)); }
 .dlg::backdrop { background: rgba(20, 14, 10, .45); }
@@ -230,6 +232,29 @@ body:not(.is-admin) .admin-only { display: none !important; }
 a { color: var(--accent); }
 
 .copy-row { display: flex; gap: 8px; }
+
+/* ---------- sync dialog ---------- */
+.sync-filter { margin: 14px 0 4px; }
+.sync-filter select { width: auto; min-width: 200px; }
+.sync-options { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+.sync-option {
+  display: flex; gap: 14px; align-items: center; padding: 12px 14px; text-decoration: none; color: var(--text);
+  border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+  transition: border-color .15s, background-color .15s;
+}
+.sync-option:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 5%, var(--surface)); }
+.sync-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sync-option b { display: block; font-size: 15px; }
+.sync-option small { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; }
+.sync-icon {
+  flex: none; width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center;
+  background: var(--surface-2); color: var(--text);
+}
+.sync-more { margin: 6px 0 12px; }
+.sync-more summary { cursor: pointer; font-size: 14px; color: var(--accent); }
+.sync-more p { margin: 8px 0; }
+.sync-notes { border-top: 1px solid var(--line); padding-top: 10px; }
+.sync-notes p { margin: 6px 0; }
 .venue-list { list-style: none; padding: 0; margin: 0 0 14px; display: flex; flex-direction: column; gap: 6px; }
 .venue-list li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
 .venue-list li .grow { flex: 1; min-width: 0; }
