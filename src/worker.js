@@ -2,6 +2,7 @@
 // this runs (see wrangler.toml); everything else (API, calendar feed) comes here.
 import { createApp } from './app.js';
 import { d1Adapter } from './db-adapters.js';
+import { resendSender } from './email.js';
 
 let app;
 
@@ -15,6 +16,11 @@ export default {
         : undefined,
       tz: env.CALENDAR_TZ || 'Europe/London',
       calName: env.CALENDAR_NAME || 'Enish Events',
+      // Invite and password-reset emails. Set the RESEND_API_KEY secret to turn them on.
+      sendEmail: env.RESEND_API_KEY
+        ? resendSender(env.RESEND_API_KEY, env.EMAIL_FROM || `${env.CALENDAR_NAME || 'Enish Events'} <calendar@enishcalender.tech>`)
+        : null,
+      appUrl: env.APP_URL || null,
     });
     return app.fetch(request, env, ctx);
   },

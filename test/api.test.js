@@ -247,3 +247,112 @@ test('feed is subscription-ready for Apple / Google / Outlook', async () => {
   assert.match(only, /Feed test renamed/);
   assert.doesNotMatch(only, /Afrobeats Night/);
 });
+
+// ---------- invites & password reset ----------
+const linkFrom = (text) => /https?:\/\/\S+#(invite|reset)=([\w-]+)/.exec(text);
+
+test('admin invites a new manager by email; they set a password from the link', async () => {
+  const outbox = [];
+  const { s, url } = await start({ bootstrapAdmin: ADMIN, sendEmail: async (m) => { outbox.push(m); }, appUrl: 'https://cal.example' });
+  try {
+    const admin = client(url);
+    await admin('POST', '/api/login', { email: ADMIN.email, password: ADMIN.password });
+    const r = await admin('POST', '/api/users', { name: 'Ify', email: 'ify@example.com' });
+    assert.equal(r.status, 201);
+    assert.deepEqual(r.data.invite, { sent: true });
+    assert.equal(outbox.length, 1);
+    assert.equal(outbox[0].to.email, 'ify@example.com');
+    assert.match(outbox[0].subject, /added to the Enish Events calendar/);
+    assert.match(outbox[0].html, /Set your password/);
+    const [, purpose, token] = linkFrom(outbox[0].text);
+    assert.equal(purpose, 'invite');
+    assert.ok(outbox[0].text.includes('https://cal.example/#invite='));
+
+    // No password yet: can't sign in.
+    const ify = client(url);
+    assert.equal((await ify('POST', '/api/login', { email: 'ify@example.com', password: '' })).status, 401);
+
+    assert.equal((await ify('POST', '/api/token/check', { token })).data.name, 'Ify');
+    assert.equal((await ify('POST', '/api/token/accept', { token, password: 'short' })).status, 400);
+    const ok = await ify('POST', '/api/token/accept', { token, password: 'ify-own-password' });
+    assert.equal(ok.status, 200);
+    assert.equal((await ify('GET', '/api/config')).status, 200); // signed in
+    // Link is single-use.
+    assert.equal((await client(url)('POST', '/api/token/accept', { token, password: 'another-password' })).status, 400);
+    assert.equal((await client(url)('POST', '/api/login', { email: 'ify@example.com', password: 'ify-own-password' })).status, 200);
+  } finally { s.close(); }
+});
+
+test('invite-all emails every other staff member; failures fall back to a link', async () => {
+  const outbox = [];
+  const { s, url } = await start({
+    bootstrapAdmin: ADMIN,
+    sendEmail: async (m) => { if (m.to.email === 'bounce@example.com') throw new Error('mailbox unavailable'); outbox.push(m); },
+  });
+  try {
+    const admin = client(url);
+    await admin('POST', '/api/login', { email: ADMIN.email, password: ADMIN.password });
+    await admin('POST', '/api/users', { name: 'Adriel', email: 'adriel@example.com', password: 'temporary-pass-1' });
+    await admin('POST', '/api/users', { name: 'Bounce', email: 'bounce@example.com', password: 'temporary-pass-2' });
+    const r = await admin('POST', '/api/users/invite-all', {});
+    assert.equal(r.status, 200);
+    const byName = Object.fromEntries(r.data.results.map((x) => [x.name, x]));
+    assert.equal(Object.keys(byName).length, 2, 'admin is not emailed');
+    assert.equal(byName.Adriel.sent, true);
+    assert.equal(byName.Adriel.link, undefined);
+    assert.equal(byName.Bounce.sent, false);
+    assert.match(byName.Bounce.link, /#invite=/);
+    // An existing user can still use their old password until they choose a new one.
+    assert.equal((await client(url)('POST', '/api/login', { email: 'adriel@example.com', password: 'temporary-pass-1' })).status, 200);
+    // Managers can't send invites.
+    const m = client(url);
+    await m('POST', '/api/login', { email: 'adriel@example.com', password: 'temporary-pass-1' });
+    assert.equal((await m('POST', '/api/users/invite-all', {})).status, 403);
+  } finally { s.close(); }
+});
+
+test('without email configured, invites return a link to share manually', async () => {
+  const admin = await signedIn();
+  const r = await admin('POST', '/api/users', { name: 'Link Only', email: 'linkonly@example.com' });
+  assert.equal(r.status, 201);
+  assert.equal(r.data.invite.sent, false);
+  assert.match(r.data.invite.link, /\/#invite=[\w-]{30,}$/);
+  assert.equal((await admin('GET', '/api/session')).data.emailEnabled, false);
+  assert.equal((await client()('POST', '/api/password-reset', { email: 'x@example.com' })).status, 503);
+});
+
+test('forgot password emails a reset link without revealing which emails exist', async () => {
+  const outbox = [];
+  const { s, url } = await start({ bootstrapAdmin: ADMIN, sendEmail: async (m) => { outbox.push(m); } });
+  try {
+    const c = client(url);
+    assert.equal((await c('POST', '/api/password-reset', { email: 'nobody@example.com' })).status, 200);
+    assert.equal(outbox.length, 0);
+    assert.equal((await c('POST', '/api/password-reset', { email: ADMIN.email })).status, 200);
+    assert.equal((await c('POST', '/api/password-reset', { email: ADMIN.email })).status, 200); // throttled, no 2nd email
+    assert.equal(outbox.length, 1);
+    const [, purpose, token] = linkFrom(outbox[0].text);
+    assert.equal(purpose, 'reset');
+    assert.equal((await c('POST', '/api/token/accept', { token, password: 'brand-new-password' })).status, 200);
+    assert.equal((await client(url)('POST', '/api/login', { email: ADMIN.email, password: ADMIN.password })).status, 401);
+    assert.equal((await client(url)('POST', '/api/login', { email: ADMIN.email, password: 'brand-new-password' })).status, 200);
+  } finally { s.close(); }
+});
+
+test('Resend sender sends the expected request and surfaces errors', async () => {
+  const { resendSender } = await import('../src/email.js');
+  const realFetch = globalThis.fetch;
+  const calls = [];
+  try {
+    globalThis.fetch = async (url, init) => { calls.push({ url, init }); return new Response(JSON.stringify({ id: 'x' }), { status: 200 }); };
+    const send = resendSender('re_test_key', 'Enish Events <calendar@enishcalender.tech>');
+    await send({ to: { email: 'ify@example.com', name: 'Ify <O>' }, subject: 'Hi', html: '<b>hi</b>', text: 'hi' });
+    assert.equal(calls[0].url, 'https://api.resend.com/emails');
+    assert.equal(calls[0].init.headers.Authorization, 'Bearer re_test_key');
+    const sent = JSON.parse(calls[0].init.body);
+    assert.deepEqual(sent.to, ['Ify O <ify@example.com>']);
+    assert.equal(sent.from, 'Enish Events <calendar@enishcalender.tech>');
+    globalThis.fetch = async () => new Response(JSON.stringify({ message: 'The enishcalender.tech domain is not verified' }), { status: 403 });
+    await assert.rejects(send({ to: { email: 'a@b.co' }, subject: 's', html: 'h', text: 't' }), /403: The enishcalender.tech domain is not verified/);
+  } finally { globalThis.fetch = realFetch; }
+});

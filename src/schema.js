@@ -45,6 +45,14 @@ export const SCHEMA = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_events_start ON events(start)`,
   `CREATE INDEX IF NOT EXISTS idx_events_venue ON events(venue_id)`,
+  // One-time links for invites and password resets. Only a hash of the token is stored.
+  `CREATE TABLE IF NOT EXISTS login_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    purpose    TEXT NOT NULL,                       -- invite | reset
+    expires_at INTEGER NOT NULL,                    -- epoch ms
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
   `CREATE TABLE IF NOT EXISTS login_attempts (
     key   TEXT PRIMARY KEY,
     n     INTEGER NOT NULL DEFAULT 0,

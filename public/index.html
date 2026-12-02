@@ -20,7 +20,29 @@
       <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
       <p class="form-error" id="login-error" role="alert"></p>
       <button class="btn primary block" type="submit">Sign in</button>
+      <button class="link-btn" id="forgot-btn" type="button" hidden>Forgot password?</button>
       <p class="muted small">Need access? Ask an admin to create an account for you.</p>
+    </form>
+    <form id="forgot-form" class="signin-card" hidden>
+      <span class="logo" aria-hidden="true">E</span>
+      <h1>Forgot password?</h1>
+      <p class="muted">Enter your email and we'll send you a link to choose a new password.</p>
+      <label>Email<input name="email" type="email" autocomplete="username" required></label>
+      <p class="form-error" id="forgot-error" role="alert"></p>
+      <p class="form-ok" id="forgot-ok" role="status"></p>
+      <button class="btn primary block" type="submit">Email me a link</button>
+      <button class="link-btn" data-back type="button">Back to sign in</button>
+    </form>
+    <form id="token-form" class="signin-card" hidden>
+      <span class="logo" aria-hidden="true">E</span>
+      <h1 id="token-title">Choose your password</h1>
+      <p class="muted" id="token-intro"></p>
+      <input name="username" type="email" autocomplete="username" hidden>
+      <label>New password (10+ characters)<input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
+      <label>Type it again<input name="confirm" type="password" autocomplete="new-password" minlength="10" required></label>
+      <p class="form-error" id="token-error" role="alert"></p>
+      <button class="btn primary block" type="submit">Save and sign in</button>
+      <button class="link-btn" data-back type="button">Back to sign in</button>
     </form>
     <form id="setup-form" class="signin-card" hidden>
       <span class="logo" aria-hidden="true">E</span>
@@ -195,12 +217,17 @@
   <!-- Staff accounts (admins) -->
   <dialog id="staff-dlg" class="dlg">
     <h3>Staff accounts</h3>
+    <div class="invite-all">
+      <p class="small muted" id="invite-all-text"></p>
+      <button class="btn primary" id="invite-all-btn" type="button">Email everyone a sign-in link</button>
+    </div>
+    <div id="invite-results" class="invite-results" hidden></div>
     <ul id="staff-list" class="venue-list"></ul>
     <h4>Add a manager</h4>
     <form id="staff-form" class="grid">
       <label>Name<input name="name" required maxlength="120"></label>
       <label>Email<input name="email" type="email" required></label>
-      <label>Temporary password<input name="password" type="text" minlength="10" required autocomplete="off"></label>
+      <label>Password (optional)<input name="password" type="text" minlength="10" autocomplete="off" placeholder="Leave blank to send an invite"></label>
       <label>Role
         <select name="role"><option value="manager">Manager</option><option value="admin">Admin (can manage staff)</option></select>
       </label>

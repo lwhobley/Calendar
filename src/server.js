@@ -6,6 +6,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import { createApp } from './app.js';
 import { nodeSqliteAdapter } from './db-adapters.js';
+import { resendSender } from './email.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_NAME } = process.env;
@@ -17,6 +18,8 @@ const api = createApp({
   tz: process.env.CALENDAR_TZ || 'Europe/London',
   calName: process.env.CALENDAR_NAME || 'Enish Events',
   trustProxy: !!process.env.TRUST_PROXY,
+  sendEmail: process.env.RESEND_API_KEY ? resendSender(process.env.RESEND_API_KEY, process.env.EMAIL_FROM || 'Enish Events <calendar@enishcalender.tech>') : null,
+  appUrl: process.env.APP_URL || null,
 });
 
 const app = new Hono();

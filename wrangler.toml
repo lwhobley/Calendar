@@ -25,6 +25,9 @@ database_id = "8105bb65-db68-4b79-bca4-9c4418ca6213"
 [vars]
 CALENDAR_TZ = "America/Chicago"
 CALENDAR_NAME = "Enish Events"
+APP_URL = "https://enishcalender.tech"
+EMAIL_FROM = "Enish Events <calendar@enishcalender.tech>"
+# Secret (set in the dashboard, never here): RESEND_API_KEY turns on invite and password-reset emails.
 
 [observability]
 enabled = true

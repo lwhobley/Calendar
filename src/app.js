@@ -3,7 +3,8 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { expand, overlaps } from './recurrence.js';
 import { toIcs } from './ics.js';
 import { SCHEMA } from './schema.js';
-import { hashPassword, verifyPassword, hmacSigner, randomToken, safeEqual, validatePassword } from './crypto.js';
+import { hashPassword, verifyPassword, hmacSigner, randomToken, safeEqual, validatePassword, sha256 } from './crypto.js';
+import { inviteEmail, resetEmail } from './email.js';
 
 export const CATEGORIES = ['live-music', 'dj-night', 'brunch', 'dining', 'private-hire', 'sports', 'cultural', 'staff', 'other'];
 const STATUSES = ['confirmed', 'tentative', 'cancelled'];
@@ -31,7 +32,11 @@ class HttpError extends Error {
  * @param {{email:string,name?:string,password:string}} [opts.bootstrapAdmin]  only used while there are no users
  * @param {boolean} [opts.trustProxy]  honour X-Forwarded-Proto when deciding whether cookies are Secure
  */
-export function createApp({ db, sessionSecret, bootstrapAdmin, tz = 'Europe/London', calName = 'Enish Events', trustProxy = false }) {
+export function createApp({
+  db, sessionSecret, bootstrapAdmin, tz = 'Europe/London', calName = 'Enish Events', trustProxy = false,
+  sendEmail = null, // async ({to, subject, html, text}) => void; null = email not configured
+  appUrl = null, // base URL for links in emails; defaults to the address the request came in on
+}) {
   // ---------- one-time initialisation (per process / Worker isolate) ----------
   let ready;
   let sign;
@@ -57,8 +62,10 @@ export function createApp({ db, sessionSecret, bootstrapAdmin, tz = 'Europe/Lond
   const userCount = async () => (await db.get('SELECT COUNT(*) AS n FROM users')).n;
   const adminCount = async () => (await db.get("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'")).n;
   const createUser = async ({ email, name, role, password }) => {
+    // Invited users have no password until they follow their link; 'none$...' never verifies.
+    const hash = password ? await hashPassword(password) : `none$${randomToken(16)}`;
     const r = await db.run('INSERT INTO users (email, name, role, password_hash, feed_token) VALUES (?, ?, ?, ?, ?)', [
-      email, name.slice(0, 120), role, await hashPassword(password), randomToken(),
+      email, name.slice(0, 120), role, hash, randomToken(),
     ]);
     return r.lastId;
   };
@@ -155,7 +162,7 @@ export function createApp({ db, sessionSecret, bootstrapAdmin, tz = 'Europe/Lond
   // Unauthenticated: tells the page whether to show sign-in or first-run setup.
   app.get('/api/session', async (c) => {
     const u = await currentUser(c);
-    return c.json({ user: publicUser(u), calName, needsSetup: (await userCount()) === 0 });
+    return c.json({ user: publicUser(u), calName, needsSetup: (await userCount()) === 0, emailEnabled: !!sendEmail });
   });
 
   // First-run setup: creates the first admin. Only works while no accounts exist.
@@ -182,6 +189,84 @@ export function createApp({ db, sessionSecret, bootstrapAdmin, tz = 'Europe/Lond
     }
     await setSession(c, first);
     return c.json({ user: publicUser(first) }, 201);
+  });
+
+  // ---------- one-time sign-in links (invites and password resets) ----------
+  const TOKEN_TTL = { invite: 7 * 24 * 3600e3, reset: 3600e3 };
+  const baseUrl = (c) => (appUrl || new URL(c.req.url).origin).replace(/\/$/, '');
+
+  async function issueLink(c, user, purpose) {
+    const token = randomToken(32);
+    // A new link replaces any earlier unused link of the same kind.
+    await db.run('DELETE FROM login_tokens WHERE user_id = ? AND purpose = ?', [user.id, purpose]);
+    await db.run('INSERT INTO login_tokens (token_hash, user_id, purpose, expires_at) VALUES (?, ?, ?, ?)',
+      [await sha256(token), user.id, purpose, Date.now() + TOKEN_TTL[purpose]]);
+    // The token goes in the #fragment so it never reaches server logs or Referer headers.
+    return `${baseUrl(c)}/#${purpose}=${token}`;
+  }
+
+  async function findToken(token) {
+    if (typeof token !== 'string' || token.length < 20) return null;
+    const row = await db.get(
+      `SELECT t.token_hash, t.purpose, t.expires_at, u.id AS user_id, u.name, u.email
+       FROM login_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`, [await sha256(token)]);
+    return row && row.expires_at > Date.now() ? row : null;
+  }
+
+  // Sends an invite to one user. Returns { sent, link?, error? }. The link is only returned (to admins)
+  // when email isn't configured or failed, so they can share it another way.
+  async function sendInvite(c, user, invitedBy) {
+    const link = await issueLink(c, user, 'invite');
+    if (!sendEmail) return { sent: false, link };
+    try {
+      await sendEmail({ to: { email: user.email, name: user.name }, ...inviteEmail({ calName, name: user.name, invitedBy, link, appUrl: baseUrl(c) }) });
+      return { sent: true };
+    } catch (e) {
+      console.error('invite email failed', e);
+      return { sent: false, link, error: e.message };
+    }
+  }
+
+  const EXPIRED = 'This link has expired or has already been used. Ask an admin for a new one, or use "Forgot password?".';
+
+  app.post('/api/token/check', async (c) => {
+    const t = await findToken((await body(c)).token);
+    if (!t) throw new HttpError(400, EXPIRED);
+    return c.json({ purpose: t.purpose, name: t.name, email: t.email });
+  });
+
+  app.post('/api/token/accept', async (c) => {
+    const b = await body(c);
+    const t = await findToken(b.token);
+    if (!t) throw new HttpError(400, EXPIRED);
+    const err = validatePassword(b.password);
+    if (err) throw new HttpError(400, err);
+    await db.run('UPDATE users SET password_hash = ?, session_ver = session_ver + 1 WHERE id = ?', [await hashPassword(b.password), t.user_id]);
+    await db.run('DELETE FROM login_tokens WHERE user_id = ?', [t.user_id]);
+    const u = await db.get('SELECT * FROM users WHERE id = ?', [t.user_id]);
+    await setSession(c, u);
+    return c.json({ user: publicUser(u) });
+  });
+
+  // Always answers the same way, so it can't be used to discover which emails have accounts.
+  app.post('/api/password-reset', async (c) => {
+    if (!sendEmail) throw new HttpError(503, 'Password reset by email is not set up yet. Ask an admin to reset your password.');
+    const email = String((await body(c)).email ?? '').trim();
+    const key = `reset:${email.toLowerCase()}`;
+    const a = await db.get('SELECT n, until FROM login_attempts WHERE key = ?', [key]);
+    const u = EMAIL_RE.test(email) && !(a && a.until > Date.now()) && (await db.get('SELECT * FROM users WHERE email = ?', [email]));
+    if (u) {
+      // At most one reset email per address every 2 minutes.
+      await db.run('INSERT INTO login_attempts (key, n, until) VALUES (?, 1, ?) ON CONFLICT(key) DO UPDATE SET until = excluded.until',
+        [key, Date.now() + 120e3]);
+      const link = await issueLink(c, u, 'reset');
+      try {
+        await sendEmail({ to: { email: u.email, name: u.name }, ...resetEmail({ calName, name: u.name, link }) });
+      } catch (e) {
+        console.error('reset email failed', e);
+      }
+    }
+    return c.json({ ok: true });
   });
 
   // ---------- private iCal feed (secret token in the URL so calendar apps can subscribe) ----------
@@ -216,7 +301,7 @@ export function createApp({ db, sessionSecret, bootstrapAdmin, tz = 'Europe/Lond
 
   api.get('/config', (c) => {
     const u = c.get('user');
-    return c.json({ tz, calName, categories: CATEGORIES, statuses: STATUSES, user: publicUser(u), feedToken: u.feed_token });
+    return c.json({ tz, calName, categories: CATEGORIES, statuses: STATUSES, user: publicUser(u), feedToken: u.feed_token, emailEnabled: !!sendEmail });
   });
 
   // ---------- own account ----------
@@ -248,11 +333,16 @@ export function createApp({ db, sessionSecret, bootstrapAdmin, tz = 'Europe/Lond
     if (!EMAIL_RE.test(email)) throw new HttpError(400, 'A valid email is required');
     if (!name) throw new HttpError(400, 'Name is required');
     if (!ROLES.includes(role)) throw new HttpError(400, 'Invalid role');
-    const err = validatePassword(b.password);
-    if (err) throw new HttpError(400, err);
+    // With a password the account is ready to use. Without one, the person gets an invite link to set their own.
+    if (b.password) {
+      const err = validatePassword(b.password);
+      if (err) throw new HttpError(400, err);
+    }
     try {
-      const id = await createUser({ email, name, role, password: b.password });
-      return c.json((await listUsers()).find((u) => u.id === id), 201);
+      const id = await createUser({ email, name, role, password: b.password || null });
+      const created = (await listUsers()).find((u) => u.id === id);
+      const invite = b.password ? null : await sendInvite(c, created, c.get('user').name);
+      return c.json({ ...created, invite }, 201);
     } catch (e) {
       if (/UNIQUE/i.test(e.message)) throw new HttpError(409, 'Someone with that email already has an account');
       throw e;
@@ -277,6 +367,22 @@ export function createApp({ db, sessionSecret, bootstrapAdmin, tz = 'Europe/Lond
       await db.run('UPDATE users SET password_hash = ?, session_ver = session_ver + 1 WHERE id = ?', [await hashPassword(b.password), id]);
     }
     return c.json((await listUsers()).find((x) => x.id === id));
+  });
+  api.post('/users/:id/invite', async (c) => {
+    requireAdmin(c);
+    const u = await db.get('SELECT * FROM users WHERE id = ?', [Number(c.req.param('id'))]);
+    if (!u) throw new HttpError(404, 'User not found');
+    return c.json(await sendInvite(c, u, c.get('user').name));
+  });
+  // Emails every other staff member a fresh sign-in link.
+  api.post('/users/invite-all', async (c) => {
+    requireAdmin(c);
+    const me = c.get('user');
+    const results = [];
+    for (const u of await db.all('SELECT * FROM users WHERE id != ? ORDER BY name', [me.id])) {
+      results.push({ id: u.id, name: u.name, email: u.email, ...(await sendInvite(c, u, me.name)) });
+    }
+    return c.json({ results });
   });
   api.delete('/users/:id', async (c) => {
     requireAdmin(c);

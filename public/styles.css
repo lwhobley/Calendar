@@ -418,6 +418,25 @@ input[type="color"] { padding: 2px; height: 38px; width: 48px; }
 .sync-notes { border-top: 1px solid var(--line); padding-top: 10px; }
 .sync-notes p { margin: 6px 0; }
 
+/* ---------- sign-in extras ---------- */
+.link-btn { font: inherit; font-size: 14px; font-weight: 600; color: var(--accent); background: none; border: 0; padding: 2px; cursor: pointer; align-self: center; }
+.link-btn:hover { text-decoration: underline; }
+.form-ok { color: #15803d; margin: 0; font-size: 14px; }
+.form-ok:empty { display: none; }
+
+/* ---------- staff invites ---------- */
+.invite-all {
+  display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  padding: 12px 14px; margin-bottom: 12px; border-radius: 14px; background: var(--grad-soft);
+}
+.invite-all p { margin: 0; flex: 1 1 220px; }
+.invite-results { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.invite-row { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); font-size: 14px; }
+.invite-row.ok { background: color-mix(in srgb, #16a34a 8%, var(--surface)); }
+.invite-row.manual { background: color-mix(in srgb, var(--gold) 12%, var(--surface)); }
+.invite-row .copy-row { margin-top: 6px; }
+.invite-row input { font-size: 12px; padding: 6px 8px; }
+
 /* ---------- venues & staff lists ---------- */
 .venue-list { list-style: none; padding: 0; margin: 0 0 14px; display: flex; flex-direction: column; gap: 8px; }
 .venue-list li { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }

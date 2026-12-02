@@ -46,7 +46,25 @@ Everyone should then use `https://enishcalender.tech`. Sign-ins are tied to the 
 signed in on the `workers.dev` address signs in once more. Calendar-sync links made on the old address keep
 working. New ones made from **Sync to phone** use the new domain automatically.
 
-### Optional
+## Invite and password-reset emails (free, via Resend)
+
+The app emails staff a personal link to set their password when an admin adds them. Admins can also
+email everyone a sign-in link from **Staff**, and anyone can use **Forgot password?**. Sending uses
+[Resend](https://resend.com)'s free plan (3,000 emails a month, 100 a day). Cloudflare's own email
+sending needs the paid Workers plan.
+
+1. **Create a free Resend account** at resend.com.
+2. **Add the domain:** in Resend, open **Domains → Add domain** → `enishcalender.tech`. Resend lists a few DNS
+   records (DKIM and SPF on a `send` subdomain). Click **Auto configure** and sign in to Cloudflare, or copy the
+   records into **Cloudflare → enishcalender.tech → DNS** with the proxy (orange cloud) **off**.
+   Wait until Resend shows the domain as **Verified**, usually a few minutes.
+3. **Create an API key:** in Resend, go to **API Keys → Create** with *Sending access*, limited to `enishcalender.tech`.
+4. **Give the key to the app:** in Cloudflare, open **Workers & Pages → calendar → Settings → Variables and Secrets →
+   Add**. Set Type **Secret**, Name `RESEND_API_KEY`, and paste the key as the Value. Click **Deploy**.
+
+Emails come from `Enish Events <calendar@enishcalender.tech>` (set `EMAIL_FROM` in `wrangler.toml` to change it).
+Until the key is added, the Staff screen gives you each person's sign-in link to copy and send yourself.
+
 - **Extra lock-down:** put the site behind **Cloudflare Access** (Zero Trust, free for up to 50 users), so only
   listed email addresses can even load the sign-in page.
 - **Backups:** D1 keeps 30 days of point-in-time history (**Storage & Databases → D1 → enish-calendar → Time Travel**).

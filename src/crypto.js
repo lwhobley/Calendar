@@ -6,6 +6,8 @@ export const b64url = (bytes) =>
   btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const fromB64url = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 
+export const sha256 = async (s) => b64url(await subtle.digest('SHA-256', enc.encode(s)));
+
 export const randomToken = (bytes = 24) => b64url(globalThis.crypto.getRandomValues(new Uint8Array(bytes)));
 
 // Constant-time comparison of two strings.

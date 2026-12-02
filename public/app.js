@@ -73,14 +73,69 @@
   }
 
   // ---------- sign in ----------
-  function showSignin(setup = false) {
+  // Shows one of the sign-in screens: 'login' | 'setup' | 'forgot' | 'token'
+  function showCard(which) {
     $('#app').hidden = true;
     $('#signin').hidden = false;
-    $('#login-form').hidden = setup;
-    $('#setup-form').hidden = !setup;
+    for (const id of ['login', 'setup', 'forgot', 'token']) $(`#${id}-form`).hidden = id !== which;
     $$('dialog[open]').forEach((d) => d.close());
-    $(setup ? '#setup-form [name=name]' : '#login-form [name=email]').focus();
+    $(`#${which}-form input:not([hidden])`)?.focus();
   }
+  function showSignin(setup = false) {
+    showCard(setup ? 'setup' : 'login');
+  }
+  $$('#signin [data-back]').forEach((b) => b.addEventListener('click', () => { history.replaceState(null, '', location.pathname); showCard('login'); }));
+
+  // Forgot password
+  $('#forgot-btn').addEventListener('click', () => {
+    $('#forgot-form [name=email]').value = $('#login-form [name=email]').value;
+    $('#forgot-error').textContent = $('#forgot-ok').textContent = '';
+    showCard('forgot');
+  });
+  $('#forgot-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('#forgot-error').textContent = $('#forgot-ok').textContent = '';
+    try {
+      await api('/api/password-reset', { method: 'POST', body: { email: e.target.email.value } });
+      $('#forgot-ok').textContent = "If that email has an account, a link is on its way. Check your inbox (and spam folder). It expires in 1 hour.";
+    } catch (err) { $('#forgot-error').textContent = err.message; }
+  });
+
+  // Invite / reset links arrive as #invite=TOKEN or #reset=TOKEN
+  let linkToken = null;
+  async function handleLinkToken() {
+    const m = /^#(invite|reset)=([\w-]+)$/.exec(location.hash);
+    if (!m) return false;
+    linkToken = m[2];
+    $('#token-error').textContent = '';
+    try {
+      const t = await api('/api/token/check', { method: 'POST', body: { token: linkToken } });
+      $('#token-title').textContent = t.purpose === 'invite' ? `Welcome, ${t.name}` : 'Choose a new password';
+      $('#token-intro').textContent = t.purpose === 'invite'
+        ? `Choose a password for ${t.email}. You'll use it to sign in from now on.`
+        : `Choose a new password for ${t.email}.`;
+      $('#token-form [name=username]').value = t.email;
+      showCard('token');
+    } catch (err) {
+      showCard('login');
+      $('#login-error').textContent = err.message;
+      history.replaceState(null, '', location.pathname);
+    }
+    return true;
+  }
+  $('#token-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    $('#token-error').textContent = '';
+    if (f.password.value !== f.confirm.value) { $('#token-error').textContent = "The two passwords don't match."; return; }
+    try {
+      await api('/api/token/accept', { method: 'POST', body: { token: linkToken, password: f.password.value } });
+      f.reset();
+      history.replaceState(null, '', location.pathname);
+      await boot();
+      toast("You're all set. Welcome to the calendar!");
+    } catch (err) { $('#token-error').textContent = err.message; }
+  });
 
   $('#setup-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -110,6 +165,8 @@
 
   async function boot() {
     const s = await api('/api/session');
+    $('#forgot-btn').hidden = !s.emailEnabled;
+    if (!s.user && !s.needsSetup && (await handleLinkToken())) return;
     if (!s.user) return showSignin(s.needsSetup);
     state.config = await api('/api/config');
     document.body.classList.toggle('is-admin', state.config.user.role === 'admin');
@@ -612,11 +669,44 @@
   });
 
   // ---------- staff (admin) ----------
+  // When email isn't set up (or fails), show the link so the admin can text it instead.
+  const copyLink = async (link) => {
+    try { await navigator.clipboard.writeText(link); return true; } catch { return false; }
+  };
+  function showInviteResults(results) {
+    const box = $('#invite-results');
+    box.hidden = false;
+    box.replaceChildren(...results.map((r) => h('div', { class: `invite-row ${r.sent ? 'ok' : 'manual'}` },
+      h('span', {}, r.sent ? '✅' : '🔗'),
+      h('div', { class: 'grow' },
+        h('b', {}, r.name), ' ',
+        h('span', { class: 'muted small' }, r.sent ? `emailed to ${r.email}` : r.error ? `email failed: ${r.error}. Send them this link instead:` : `send them this link (valid 7 days):`),
+        r.link ? h('div', { class: 'copy-row' }, h('input', { readonly: true, value: r.link, 'aria-label': `Sign-in link for ${r.name}` }),
+          h('button', { type: 'button', class: 'btn ghost', onclick: async (e) => { if (await copyLink(r.link)) { e.target.textContent = 'Copied'; } } }, 'Copy')) : null))));
+  }
+  async function sendInvite(u) {
+    try {
+      const r = await api(`/api/users/${u.id}/invite`, { method: 'POST', body: {} });
+      if (r.sent) toast(`Sign-in link emailed to ${u.name}`);
+      showInviteResults([{ ...u, ...r }]);
+    } catch (err) { toast(err.message, true); }
+  }
+
   async function renderStaff() {
     const users = await api('/api/users');
     const me = state.config.user;
+    const others = users.filter((u) => u.id !== me.id).length;
+    $('#invite-all-text').textContent = state.config.emailEnabled
+      ? `Send each of the other ${others} staff a personal link to set their password and sign in.`
+      : `Email isn't set up yet, so this creates a personal sign-in link for each of the other ${others} staff to copy and send them yourself.`;
+    $('#invite-all-btn').textContent = state.config.emailEnabled ? 'Email everyone a sign-in link' : 'Create sign-in links for everyone';
+    $('#invite-all-btn').disabled = others === 0;
     $('#staff-list').replaceChildren(...users.map((u) => h('li', {},
       h('div', { class: 'grow' }, h('div', {}, u.name, u.role === 'admin' ? h('span', { class: 'badge' }, 'admin') : null), h('div', { class: 'addr' }, u.email)),
+      u.id === me.id ? null : h('button', {
+        type: 'button', class: 'btn ghost small-btn', style: 'margin:0',
+        onclick: () => sendInvite(u),
+      }, state.config.emailEnabled ? 'Email link' : 'Get link'),
       h('button', {
         type: 'button', class: 'btn ghost small-btn', style: 'margin:0',
         onclick: async () => {
@@ -635,15 +725,31 @@
   }
   $('#staff-btn').addEventListener('click', async () => {
     $('#staff-error').textContent = '';
+    $('#invite-results').hidden = true;
     try { await renderStaff(); $('#staff-dlg').showModal(); } catch (err) { toast(err.message, true); }
+  });
+  $('#invite-all-btn').addEventListener('click', async (e) => {
+    const n = $('#staff-list').children.length - 1;
+    if (!confirm(state.config.emailEnabled
+      ? `Email a new sign-in link to ${n} staff member${n === 1 ? '' : 's'}? Any earlier invite links stop working.`
+      : `Create a new sign-in link for ${n} staff member${n === 1 ? '' : 's'}? Any earlier invite links stop working.`)) return;
+    e.target.disabled = true;
+    try {
+      const { results } = await api('/api/users/invite-all', { method: 'POST', body: {} });
+      showInviteResults(results);
+      const sent = results.filter((r) => r.sent).length;
+      if (state.config.emailEnabled) toast(`Emailed ${sent} of ${results.length}`, sent < results.length);
+    } catch (err) { toast(err.message, true); } finally { e.target.disabled = false; }
   });
   $('#staff-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
     $('#staff-error').textContent = '';
     try {
-      await api('/api/users', { method: 'POST', body: { name: f.name.value, email: f.email.value, password: f.password.value, role: f.role.value } });
-      toast(`Account created for ${f.name.value}. Share their temporary password with them privately.`);
+      const u = await api('/api/users', { method: 'POST', body: { name: f.name.value, email: f.email.value, password: f.password.value || undefined, role: f.role.value } });
+      if (!u.invite) toast(`Account created for ${u.name}. Share their password with them privately.`);
+      else if (u.invite.sent) toast(`Invite emailed to ${u.name}`);
+      else showInviteResults([{ ...u, ...u.invite }]);
       f.reset();
       renderStaff();
     } catch (err) { $('#staff-error').textContent = err.message; }

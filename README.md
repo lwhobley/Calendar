@@ -11,7 +11,7 @@ account and sees and edits the same calendar. Nothing is visible without signing
 - **Overlap warnings.** Saving an event that clashes with another booking at the same venue shows a warning. Cancelled events are ignored.
 - **Status.** Confirmed, Tentative / on hold, or Cancelled.
 - **Venues.** Add as many as you need, each with its own colour on the calendar.
-- **Staff accounts.** Admins add and remove managers and reset passwords. Removing someone signs them out immediately.
+- **Staff accounts and invites.** Admins add managers by email. Each new manager gets a link to set their own password, and **Email everyone a sign-in link** re-invites the whole team. Staff can reset a forgotten password by email. Removing someone signs them out immediately. Emails are sent through Resend's free plan; see DEPLOY.md.
 - **Sync to iPhone, Google Calendar and Outlook.** "Sync to phone" adds the shared calendar in one tap (Apple Calendar subscription, Google "add by URL", Outlook "add from web"), either for all venues or just one. It is a read-only copy that updates automatically: Apple checks about every 15 minutes, Google every few hours. Each manager has a private link they can reset if it leaks.
 - The page refreshes every minute, so you see changes other managers make.
 
