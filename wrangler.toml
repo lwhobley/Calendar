@@ -23,7 +23,7 @@ database_name = "enish-calendar"
 database_id = "8105bb65-db68-4b79-bca4-9c4418ca6213"
 
 [vars]
-CALENDAR_TZ = "Europe/London"
+CALENDAR_TZ = "America/Chicago"
 CALENDAR_NAME = "Enish Events"
 
 [observability]
