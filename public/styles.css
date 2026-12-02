@@ -418,6 +418,9 @@ input[type="color"] { padding: 2px; height: 38px; width: 48px; }
 .sync-notes { border-top: 1px solid var(--line); padding-top: 10px; }
 .sync-notes p { margin: 6px 0; }
 
+.check-row { flex-direction: row !important; align-items: center; gap: 10px !important; font-size: 15px !important; color: var(--text) !important; cursor: pointer; }
+.check-row input { width: 18px; height: 18px; }
+
 /* ---------- sign-in extras ---------- */
 .link-btn { font: inherit; font-size: 14px; font-weight: 600; color: var(--accent); background: none; border: 0; padding: 2px; cursor: pointer; align-self: center; }
 .link-btn:hover { text-decoration: underline; }

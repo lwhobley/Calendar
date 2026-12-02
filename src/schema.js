@@ -53,6 +53,11 @@ export const SCHEMA = [
     expires_at INTEGER NOT NULL,                    -- epoch ms
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`,
+  // Per-person settings. No row means the defaults (event emails on).
+  `CREATE TABLE IF NOT EXISTS user_prefs (
+    user_id       INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    notify_events INTEGER NOT NULL DEFAULT 1
+  )`,
   `CREATE TABLE IF NOT EXISTS login_attempts (
     key   TEXT PRIMARY KEY,
     n     INTEGER NOT NULL DEFAULT 0,

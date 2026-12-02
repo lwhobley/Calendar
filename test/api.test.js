@@ -356,3 +356,75 @@ test('Resend sender sends the expected request and surfaces errors', async () =>
     await assert.rejects(send({ to: { email: 'a@b.co' }, subject: 's', html: 'h', text: 't' }), /403: The enishcalender.tech domain is not verified/);
   } finally { globalThis.fetch = realFetch; }
 });
+
+// ---------- event change notifications ----------
+const waitFor = async (fn, ms = 2000) => {
+  const t = Date.now();
+  while (!fn()) { if (Date.now() - t > ms) throw new Error('timed out waiting'); await new Promise((r) => setTimeout(r, 20)); }
+};
+
+test('other staff are emailed when an event is added or edited', async () => {
+  const outbox = [];
+  const { s, url } = await start({ bootstrapAdmin: ADMIN, sendEmail: async (m) => { outbox.push(m); }, appUrl: 'https://cal.example' });
+  try {
+    const admin = client(url);
+    await admin('POST', '/api/login', { email: ADMIN.email, password: ADMIN.password });
+    await admin('POST', '/api/users', { name: 'Ify', email: 'ify@example.com', password: 'ify-password-1' });
+    await admin('POST', '/api/users', { name: 'Tola', email: 'tola@example.com', password: 'tola-password-1' });
+    await admin('POST', '/api/users', { name: 'Pending', email: 'pending@example.com' }); // invited, hasn't joined yet
+    outbox.length = 0;
+
+    // Tola turns event emails off.
+    const tola = client(url);
+    await tola('POST', '/api/login', { email: 'tola@example.com', password: 'tola-password-1' });
+    assert.equal((await tola('GET', '/api/config')).data.notifyEvents, true);
+    assert.equal((await tola('PUT', '/api/me/prefs', { notifyEvents: false })).status, 200);
+    assert.equal((await tola('GET', '/api/config')).data.notifyEvents, false);
+
+    const ev = (await admin('POST', '/api/events', {
+      title: 'Enish Experience', venue_id: 1, category: 'live-music', start: '2026-12-04T21:00', end: '2026-12-05T01:00', recurrence: 'weekly',
+    })).data.event;
+    await waitFor(() => outbox.length >= 1);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(outbox.map((m) => m.to.email), ['ify@example.com'], 'not the author, not opted-out, not pending invitees');
+    assert.equal(outbox[0].subject, 'New event: Enish Experience');
+    assert.match(outbox[0].text, /Ada Admin added a new event/);
+    assert.match(outbox[0].text, /When: Fri 4 Dec 2026, 9pm – 1am/);
+    assert.match(outbox[0].text, /Repeats: Every Fri/);
+    assert.match(outbox[0].text, /https:\/\/cal\.example\/#day=2026-12-04/);
+
+    // Edit: only the changed fields are listed.
+    outbox.length = 0;
+    await admin('PUT', `/api/events/${ev.id}`, { ...ev, end: '2026-12-05T02:00' });
+    await waitFor(() => outbox.length >= 1);
+    assert.equal(outbox[0].subject, 'Updated: Enish Experience');
+    assert.match(outbox[0].text, /When: Fri 4 Dec 2026, 9pm – 1am → Fri 4 Dec 2026, 9pm – 2am/);
+    assert.doesNotMatch(outbox[0].text, /Venue:|Category:/);
+
+    // Saving with no real change sends nothing.
+    outbox.length = 0;
+    await admin('PUT', `/api/events/${ev.id}`, { ...ev, end: '2026-12-05T02:00' });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(outbox.length, 0);
+
+    // Ify edits: the admin (author of the change is Ify) gets it, Ify doesn't.
+    const ify = client(url);
+    await ify('POST', '/api/login', { email: 'ify@example.com', password: 'ify-password-1' });
+    await ify('PUT', `/api/events/${ev.id}`, { ...ev, end: '2026-12-05T02:00', status: 'cancelled' });
+    await waitFor(() => outbox.length >= 1);
+    assert.deepEqual(outbox.map((m) => m.to.email), [ADMIN.email]);
+    assert.match(outbox[0].text, /Ify made changes/);
+    assert.match(outbox[0].text, /Status: Confirmed → Cancelled/);
+  } finally { s.close(); }
+});
+
+test('a failing email never blocks saving an event', async () => {
+  const { s, url } = await start({ bootstrapAdmin: ADMIN, sendEmail: async () => { throw new Error('provider down'); } });
+  try {
+    const admin = client(url);
+    await admin('POST', '/api/login', { email: ADMIN.email, password: ADMIN.password });
+    await admin('POST', '/api/users', { name: 'Ify', email: 'ify@example.com', password: 'ify-password-1' });
+    const r = await admin('POST', '/api/events', { title: 'Still saved', start: '2027-01-01T10:00', end: '2027-01-01T11:00' });
+    assert.equal(r.status, 201);
+  } finally { s.close(); }
+});

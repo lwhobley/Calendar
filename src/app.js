@@ -4,7 +4,8 @@ import { expand, overlaps } from './recurrence.js';
 import { toIcs } from './ics.js';
 import { SCHEMA } from './schema.js';
 import { hashPassword, verifyPassword, hmacSigner, randomToken, safeEqual, validatePassword, sha256 } from './crypto.js';
-import { inviteEmail, resetEmail } from './email.js';
+import { inviteEmail, resetEmail, eventEmail } from './email.js';
+import { eventRows, eventChanges } from './format.js';
 
 export const CATEGORIES = ['live-music', 'dj-night', 'brunch', 'dining', 'private-hire', 'sports', 'cultural', 'staff', 'other'];
 const STATUSES = ['confirmed', 'tentative', 'cancelled'];
@@ -299,9 +300,13 @@ export function createApp({
     if (c.get('user').role !== 'admin') throw new HttpError(403, 'Only admins can manage staff accounts');
   };
 
-  api.get('/config', (c) => {
+  api.get('/config', async (c) => {
     const u = c.get('user');
-    return c.json({ tz, calName, categories: CATEGORIES, statuses: STATUSES, user: publicUser(u), feedToken: u.feed_token, emailEnabled: !!sendEmail });
+    const pref = await db.get('SELECT notify_events FROM user_prefs WHERE user_id = ?', [u.id]);
+    return c.json({
+      tz, calName, categories: CATEGORIES, statuses: STATUSES, user: publicUser(u), feedToken: u.feed_token,
+      emailEnabled: !!sendEmail, notifyEvents: pref ? !!pref.notify_events : true,
+    });
   });
 
   // ---------- own account ----------
@@ -314,6 +319,13 @@ export function createApp({
     await db.run('UPDATE users SET password_hash = ?, session_ver = session_ver + 1 WHERE id = ?', [await hashPassword(pw), me.id]);
     await setSession(c, await db.get('SELECT * FROM users WHERE id = ?', [me.id])); // others get signed out
     return c.json({ ok: true });
+  });
+  api.put('/me/prefs', async (c) => {
+    const b = await body(c);
+    if (typeof b.notifyEvents !== 'boolean') throw new HttpError(400, 'notifyEvents must be true or false');
+    await db.run('INSERT INTO user_prefs (user_id, notify_events) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET notify_events = excluded.notify_events',
+      [c.get('user').id, b.notifyEvents ? 1 : 0]);
+    return c.json({ notifyEvents: b.notifyEvents });
   });
   api.post('/me/feed-token', async (c) => {
     const token = randomToken();
@@ -535,6 +547,29 @@ export function createApp({
     return c.json(present(ev));
   });
 
+  // ---------- "event added / changed" emails to the rest of the team ----------
+  // Runs after the response is sent (waitUntil on Workers) so saving never waits on email.
+  const background = (c, promise) => {
+    const p = promise.catch((e) => console.error('event notification failed', e));
+    try { c.executionCtx.waitUntil(p); } catch { /* Node: no execution context; the promise just runs */ }
+    return p;
+  };
+  async function notifyStaff(c, kind, ev, changes = []) {
+    if (!sendEmail) return;
+    const actor = c.get('user');
+    const recipients = await db.all(
+      `SELECT u.id, u.name, u.email FROM users u LEFT JOIN user_prefs p ON p.user_id = u.id
+       WHERE u.id != ? AND COALESCE(p.notify_events, 1) = 1 AND u.password_hash NOT LIKE 'none$%'`, [actor.id]);
+    if (!recipients.length) return;
+    const msg = eventEmail({ calName, actor: actor.name, kind, ev, rows: eventRows(ev), changes, link: `${baseUrl(c)}/#day=${ev.start.slice(0, 10)}` });
+    for (const r of recipients) {
+      try {
+        await sendEmail({ to: { email: r.email, name: r.name }, ...msg });
+      } catch (e) {
+        console.error(`event email to ${r.email} failed`, e);
+      }
+    }
+  }
   const COLS = ['title', 'description', 'venue_id', 'category', 'status', 'start', 'end', 'all_day',
     'recurrence', 'recur_until', 'exdates', 'ticket_url', 'capacity', 'contact'];
 
@@ -546,18 +581,24 @@ export function createApp({
       `INSERT INTO events (${cols.map((x) => `"${x}"`).join(',')}) VALUES (${cols.map(() => '?').join(',')})`,
       [...COLS.map((x) => ev[x]), me, me]
     );
-    return c.json({ event: present(await getEvent(r.lastId)), conflicts: await findConflicts(ev, r.lastId) }, 201);
+    const saved = await getEvent(r.lastId);
+    background(c, notifyStaff(c, 'added', saved));
+    return c.json({ event: present(saved), conflicts: await findConflicts(ev, r.lastId) }, 201);
   });
 
   api.put('/events/:id', async (c) => {
     const id = Number(c.req.param('id'));
-    if (!(await getEvent(id))) throw new HttpError(404, 'Event not found');
+    const before = await getEvent(id);
+    if (!before) throw new HttpError(404, 'Event not found');
     const ev = await validateEvent(await body(c));
     await db.run(
       `UPDATE events SET ${COLS.map((x) => `"${x}" = ?`).join(', ')}, updated_by = ?, updated_at = datetime('now') WHERE id = ?`,
       [...COLS.map((x) => ev[x]), c.get('user').id, id]
     );
-    return c.json({ event: present(await getEvent(id)), conflicts: await findConflicts(ev, id) });
+    const saved = await getEvent(id);
+    const changes = eventChanges(before, saved);
+    if (changes.length) background(c, notifyStaff(c, 'updated', saved, changes));
+    return c.json({ event: present(saved), conflicts: await findConflicts(ev, id) });
   });
 
   // DELETE /api/events/:id               -> delete the whole event / series

@@ -178,7 +178,16 @@
     renderLegend();
     $('#edit-form [name=category]').replaceChildren(...state.config.categories.map((c) => h('option', { value: c }, label(c))));
     await loadVenues();
+    // Links in notification emails open a specific day: /#day=YYYY-MM-DD
+    const day = /^#day=(\d{4}-\d{2}-\d{2})$/.exec(location.hash)?.[1];
+    if (day) {
+      history.replaceState(null, '', location.pathname);
+      state.view = 'month';
+      state.cursor = parseDay(day);
+      state.selected = day;
+    }
     await refresh();
+    if (day) $('.day-panel')?.scrollIntoView({ block: 'nearest' });
   }
 
   async function loadVenues() {
@@ -612,7 +621,16 @@
     const u = state.config.user;
     $('#account-who').textContent = `${u.name} · ${u.email} · ${u.role === 'admin' ? 'Admin' : 'Manager'}`;
     $('#pw-error').textContent = '';
+    $('#notify-events').checked = state.config.notifyEvents;
+    $('#notify-note').textContent = state.config.emailEnabled ? '' : "Email isn't switched on for the calendar yet, so nothing is sent for now.";
     $('#account-dlg').showModal();
+  });
+  $('#notify-events').addEventListener('change', async (e) => {
+    try {
+      const r = await api('/api/me/prefs', { method: 'PUT', body: { notifyEvents: e.target.checked } });
+      state.config.notifyEvents = r.notifyEvents;
+      toast(r.notifyEvents ? "You'll get an email when events change" : 'Event emails turned off');
+    } catch (err) { e.target.checked = !e.target.checked; toast(err.message, true); }
   });
 
   // ---------- sync to iPhone / Google / Outlook ----------
