@@ -118,8 +118,7 @@
     $('#signin').hidden = true;
     $('#app').hidden = false;
 
-    const catSel = $('#category-filter');
-    catSel.replaceChildren(h('option', { value: '' }, 'All categories'), ...state.config.categories.map((c) => h('option', { value: c }, label(c))));
+    renderLegend();
     $('#edit-form [name=category]').replaceChildren(...state.config.categories.map((c) => h('option', { value: c }, label(c))));
     await loadVenues();
     await refresh();
@@ -177,7 +176,21 @@
     }
   }
 
-  const colorOf = (ev) => ev.venue_color || 'var(--accent)';
+  // Each category has its own colour and icon; the venue shows as a small coloured dot.
+  const CATS = {
+    'live-music': { color: '#7c3aed', icon: '🎷' },
+    'dj-night': { color: '#db2777', icon: '🎧' },
+    brunch: { color: '#d97706', icon: '🥂' },
+    dining: { color: '#dc2626', icon: '🍽️' },
+    'private-hire': { color: '#0284c7', icon: '🔑' },
+    sports: { color: '#16a34a', icon: '⚽' },
+    cultural: { color: '#ea580c', icon: '🥁' },
+    staff: { color: '#475569', icon: '👥' },
+    other: { color: '#0d9488', icon: '✨' },
+  };
+  const cat = (c) => CATS[c] || CATS.other;
+  const colorOf = (ev) => cat(ev.category).color;
+  const venueDot = (ev) => (ev.venue_name ? h('span', { class: 'vdot', style: `--v:${ev.venue_color || 'var(--accent)'}`, title: ev.venue_name }) : null);
 
   function chip(ev, { showTime = true, inert = false, onpick = null } = {}) {
     return h(inert ? 'span' : 'button', {
@@ -187,6 +200,7 @@
       title: `${ev.title}${ev.venue_name ? ` — ${ev.venue_name}` : ''}`,
       onclick: (e) => { e.stopPropagation(); (onpick || (() => openDetail(ev)))(); },
     },
+    h('span', { class: 'e', 'aria-hidden': 'true' }, cat(ev.category).icon),
     showTime && !ev.all_day ? h('span', { class: 't' }, time(ev.start)) : null,
     h('span', { class: 'n' }, ev.title));
   }
@@ -245,7 +259,7 @@
       const max = 3;
       const sel = ds === state.selected;
       cells.push(h('div', {
-        class: `cell${d.getMonth() !== month ? ' other' : ''}${ds === today ? ' today' : ''}${sel ? ' selected' : ''}${evs.length ? ' has-events' : ''}`,
+        class: `cell${[0, 5, 6].includes(d.getDay()) ? ' weekend' : ''}${d.getMonth() !== month ? ' other' : ''}${ds === today ? ' today' : ''}${sel ? ' selected' : ''}${evs.length ? ' has-events' : ''}`,
         'data-day': ds,
         role: 'button',
         tabindex: ds === tabDay ? '0' : '-1',
@@ -287,8 +301,13 @@
           'data-key': evKey(ev),
           style: `--c:${colorOf(ev)}`,
         },
-        h('h4', {}, ev.title, ev.status !== 'confirmed' ? h('span', { class: `badge ${ev.status}` }, ev.status) : null),
-        ...eventDetails(ev),
+        h('div', { class: 'card-band' },
+          h('span', { class: 'card-icon', 'aria-hidden': 'true' }, cat(ev.category).icon),
+          h('div', { class: 'card-head' },
+            h('span', { class: 'card-cat' }, label(ev.category)),
+            h('h4', {}, ev.title, ev.status !== 'confirmed' ? h('span', { class: `badge ${ev.status}` }, ev.status) : null),
+            h('span', { class: 'card-time' }, ev.all_day ? 'All day' : `${time(ev.start)} – ${time(ev.end)}`, ev.venue_name ? h('span', {}, ' · ', venueDot(ev), ev.venue_name) : null))),
+        h('div', { class: 'card-body' }, ...eventDetails(ev)),
         h('div', { class: 'card-actions' },
           h('button', { type: 'button', class: 'btn ghost', onclick: () => editEvent(ev) }, 'Edit'),
           h('button', { type: 'button', class: 'btn danger', onclick: () => deleteEvent(ev) }, 'Delete')))))
@@ -303,12 +322,12 @@
       const d = addDays(start, i);
       const ds = ymd(d);
       const evs = eventsOn(ds);
-      days.push(h('section', { class: `day${ds === today ? ' today' : ''}` },
+      days.push(h('section', { class: `day${ds === today ? ' today' : ''}${[0, 5, 6].includes(d.getDay()) ? ' weekend' : ''}` },
         h('h4', {}, d.toLocaleDateString(undefined, { weekday: 'short' }), h('b', {}, d.getDate())),
         evs.length ? evs.map((ev) => {
           const c = chip(ev, { showTime: false });
-          c.prepend(h('span', { class: 't' }, ev.all_day ? 'All day' : `${time(ev.start)} – ${time(ev.end)}`));
-          if (ev.venue_name) c.append(h('span', { class: 't' }, ev.venue_name));
+          c.insertBefore(h('span', { class: 't' }, ev.all_day ? 'All day' : `${time(ev.start)} – ${time(ev.end)}`), c.querySelector('.n'));
+          if (ev.venue_name) c.append(h('span', { class: 't' }, venueDot(ev), ev.venue_name));
           return c;
         }) : null,
         h('button', { type: 'button', class: 'more', onclick: () => openEditor(null, ds) }, '+ Add')));
@@ -327,14 +346,27 @@
       if (!groups.has(k)) groups.set(k, []);
       groups.get(k).push(ev);
     }
-    return h('div', { class: 'list' }, [...groups].map(([day, evs]) => h('section', {},
-      h('h3', {}, longDate(day)),
-      evs.map((ev) => h('button', { type: 'button', class: 'item', style: `--c:${colorOf(ev)}`, onclick: () => openDetail(ev) },
-        h('div', { class: 'when' }, ev.all_day ? 'All day' : `${time(ev.start)} – ${time(ev.end)}`),
-        h('div', { class: 'what' },
-          h('b', {}, ev.title),
-          ev.status !== 'confirmed' ? h('span', { class: `badge ${ev.status}` }, ev.status) : null,
-          h('div', { class: 'meta' }, [ev.venue_name, label(ev.category), ev.recurrence !== 'none' ? `Repeats ${ev.recurrence}` : null].filter(Boolean).join(' · '))))))));
+    const today = todayStr();
+    return h('div', { class: 'list' }, [...groups].map(([day, evs]) => {
+      const d = parseDay(day);
+      return h('section', { class: `list-day${day === today ? ' today' : ''}` },
+        h('div', { class: 'date-tile', 'aria-hidden': 'true' },
+          h('span', { class: 'dt-dow' }, d.toLocaleDateString(undefined, { weekday: 'short' })),
+          h('span', { class: 'dt-num' }, d.getDate()),
+          h('span', { class: 'dt-mon' }, d.toLocaleDateString(undefined, { month: 'short' }))),
+        h('div', { class: 'list-items' },
+          h('h3', { class: 'sr-only' }, longDate(day)),
+          evs.map((ev) => h('button', { type: 'button', class: `item ${ev.status}`, style: `--c:${colorOf(ev)}`, onclick: () => openDetail(ev) },
+            h('span', { class: 'item-icon', 'aria-hidden': 'true' }, cat(ev.category).icon),
+            h('div', { class: 'what' },
+              h('b', {}, ev.title),
+              ev.status !== 'confirmed' ? h('span', { class: `badge ${ev.status}` }, ev.status) : null,
+              h('div', { class: 'meta' },
+                h('span', { class: 'when' }, ev.all_day ? 'All day' : `${time(ev.start)} – ${time(ev.end)}`),
+                ev.venue_name ? h('span', {}, venueDot(ev), ev.venue_name) : null,
+                h('span', { class: 'cat-tag' }, label(ev.category)),
+                ev.recurrence !== 'none' ? h('span', {}, `↻ ${ev.recurrence}`) : null))))));
+    }));
   }
 
   // ---------- detail ----------
@@ -353,8 +385,8 @@
     return [
       row('When', when),
       row('Repeats', ev.recurrence !== 'none' ? `${label(ev.recurrence)}${ev.recur_until ? ` until ${longDate(ev.recur_until)}` : ''}` : null),
-      row('Venue', ev.venue_name ? h('span', {}, h('span', { class: 'dot', style: `--c:${colorOf(ev)}` }), ev.venue_name, ev.venue_address ? ` — ${ev.venue_address}` : '') : null),
-      row('Category', label(ev.category)),
+      row('Venue', ev.venue_name ? h('span', {}, venueDot(ev), ev.venue_name, ev.venue_address ? ` — ${ev.venue_address}` : '') : null),
+      row('Category', h('span', { class: 'cat-tag', style: `--c:${colorOf(ev)}` }, `${cat(ev.category).icon} ${label(ev.category)}`)),
       row('Capacity', ev.capacity != null ? String(ev.capacity) : null),
       row('Tickets', ev.ticket_url ? h('a', { href: ev.ticket_url, target: '_blank', rel: 'noopener noreferrer' }, ev.ticket_url) : null),
       row('Contact', ev.contact),
@@ -365,7 +397,9 @@
 
   function openDetail(ev) {
     detailEv = ev;
+    $('#detail-dlg').style.setProperty('--c', colorOf(ev));
     $('#detail-body').replaceChildren(
+      h('div', { class: 'detail-band' }, h('span', { class: 'card-icon', 'aria-hidden': 'true' }, cat(ev.category).icon), h('span', { class: 'card-cat' }, label(ev.category))),
       h('h3', { class: 'detail-title' }, ev.title, ev.status !== 'confirmed' ? h('span', { class: `badge ${ev.status}` }, ev.status) : null),
       ...eventDetails(ev));
     $('#detail-dlg').showModal();
@@ -634,7 +668,16 @@
   });
   $$('.seg button').forEach((b) => b.addEventListener('click', () => { state.view = b.dataset.view; saveView(); refresh(); }));
   $('#venue-filter').addEventListener('change', (e) => { state.venue = e.target.value; refresh(); });
-  $('#category-filter').addEventListener('change', (e) => { state.category = e.target.value; refresh(); });
+  function renderLegend() {
+    const pill = (value, text, icon, color) => h('button', {
+      type: 'button', class: 'pill', style: color ? `--c:${color}` : null,
+      'aria-pressed': String(state.category === value),
+      onclick: () => { state.category = state.category === value && value ? '' : value; renderLegend(); refresh(); },
+    }, icon ? h('span', { 'aria-hidden': 'true' }, icon) : null, text);
+    $('#legend').replaceChildren(
+      pill('', 'All', '🌈', null),
+      ...state.config.categories.map((c) => pill(c, label(c), cat(c).icon, cat(c).color)));
+  }
   $$('dialog [data-close]').forEach((b) => b.addEventListener('click', () => b.closest('dialog').close()));
   document.addEventListener('keydown', (e) => {
     if ($('dialog[open]') || $('#app').hidden || /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName)) return;

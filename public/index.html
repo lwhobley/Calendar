@@ -4,6 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Enish Events</title>
+  <meta name="theme-color" content="#6d1b7b">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -57,7 +61,6 @@
     </div>
     <div class="filters">
       <select id="venue-filter" aria-label="Venue"><option value="">All venues</option></select>
-      <select id="category-filter" aria-label="Category"><option value="">All categories</option></select>
       <div class="seg" role="tablist" aria-label="View">
         <button type="button" data-view="month" role="tab">Month</button>
         <button type="button" data-view="week" role="tab">Week</button>
@@ -65,6 +68,8 @@
       </div>
     </div>
   </section>
+
+  <nav id="legend" class="legend" aria-label="Filter by category"></nav>
 
   <main id="view" class="view"></main>
 
