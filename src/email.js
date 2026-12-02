@@ -3,7 +3,7 @@
 // Without it the app still works: admins get the sign-in link to share themselves.
 
 /** @returns {(msg: {to: {email: string, name?: string}, subject: string, html: string, text: string}) => Promise<void>} */
-export function resendSender(apiKey, from) {
+export function resendSender(apiKey, from, replyTo = null) {
   return async ({ to, subject, html, text }) => {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -14,6 +14,7 @@ export function resendSender(apiKey, from) {
         subject,
         html,
         text,
+        ...(replyTo ? { reply_to: replyTo } : {}),
       }),
     });
     if (!res.ok) {

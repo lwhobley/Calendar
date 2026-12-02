@@ -18,7 +18,7 @@ export default {
       calName: env.CALENDAR_NAME || 'Enish Events',
       // Invite and password-reset emails. Set the RESEND_API_KEY secret to turn them on.
       sendEmail: env.RESEND_API_KEY
-        ? resendSender(env.RESEND_API_KEY, env.EMAIL_FROM || `${env.CALENDAR_NAME || 'Enish Events'} <calendar@enishcalender.tech>`)
+        ? resendSender(env.RESEND_API_KEY, env.EMAIL_FROM || `${env.CALENDAR_NAME || 'Enish Events'} <calendar@enishcalender.tech>`, env.REPLY_TO || null)
         : null,
       appUrl: env.APP_URL || null,
     });

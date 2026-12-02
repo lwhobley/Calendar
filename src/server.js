@@ -18,7 +18,7 @@ const api = createApp({
   tz: process.env.CALENDAR_TZ || 'Europe/London',
   calName: process.env.CALENDAR_NAME || 'Enish Events',
   trustProxy: !!process.env.TRUST_PROXY,
-  sendEmail: process.env.RESEND_API_KEY ? resendSender(process.env.RESEND_API_KEY, process.env.EMAIL_FROM || 'Enish Events <calendar@enishcalender.tech>') : null,
+  sendEmail: process.env.RESEND_API_KEY ? resendSender(process.env.RESEND_API_KEY, process.env.EMAIL_FROM || 'Enish Events <calendar@enishcalender.tech>', process.env.REPLY_TO || null) : null,
   appUrl: process.env.APP_URL || null,
 });
 

@@ -26,7 +26,10 @@ database_id = "8105bb65-db68-4b79-bca4-9c4418ca6213"
 CALENDAR_TZ = "America/Chicago"
 CALENDAR_NAME = "Enish Events"
 APP_URL = "https://enishcalender.tech"
+# The sender must be on a domain verified in Resend (enishcalender.tech is).
 EMAIL_FROM = "Enish Events <calendar@enishcalender.tech>"
+# Where replies to calendar emails go.
+REPLY_TO = "principal@loungeability.app"
 # Secret (set in the dashboard, never here): RESEND_API_KEY turns on invite and password-reset emails.
 
 [observability]

@@ -345,13 +345,14 @@ test('Resend sender sends the expected request and surfaces errors', async () =>
   const calls = [];
   try {
     globalThis.fetch = async (url, init) => { calls.push({ url, init }); return new Response(JSON.stringify({ id: 'x' }), { status: 200 }); };
-    const send = resendSender('re_test_key', 'Enish Events <calendar@enishcalender.tech>');
+    const send = resendSender('re_test_key', 'Enish Events <calendar@enishcalender.tech>', 'owner@example.com');
     await send({ to: { email: 'ify@example.com', name: 'Ify <O>' }, subject: 'Hi', html: '<b>hi</b>', text: 'hi' });
     assert.equal(calls[0].url, 'https://api.resend.com/emails');
     assert.equal(calls[0].init.headers.Authorization, 'Bearer re_test_key');
     const sent = JSON.parse(calls[0].init.body);
     assert.deepEqual(sent.to, ['Ify O <ify@example.com>']);
     assert.equal(sent.from, 'Enish Events <calendar@enishcalender.tech>');
+    assert.equal(sent.reply_to, 'owner@example.com');
     globalThis.fetch = async () => new Response(JSON.stringify({ message: 'The enishcalender.tech domain is not verified' }), { status: 403 });
     await assert.rejects(send({ to: { email: 'a@b.co' }, subject: 's', html: 'h', text: 't' }), /403: The enishcalender.tech domain is not verified/);
   } finally { globalThis.fetch = realFetch; }

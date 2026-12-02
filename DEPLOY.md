@@ -62,7 +62,7 @@ sending needs the paid Workers plan.
 4. **Give the key to the app:** in Cloudflare, open **Workers & Pages → calendar → Settings → Variables and Secrets →
    Add**. Set Type **Secret**, Name `RESEND_API_KEY`, and paste the key as the Value. Click **Deploy**.
 
-Emails come from `Enish Events <calendar@enishcalender.tech>` (set `EMAIL_FROM` in `wrangler.toml` to change it).
+Emails come from `Enish Events <calendar@enishcalender.tech>`, and replies go to `REPLY_TO`. Both are set in `wrangler.toml`. The sender must be on a domain verified in Resend.
 Until the key is added, the Staff screen gives you each person's sign-in link to copy and send yourself.
 
 - **Extra lock-down:** put the site behind **Cloudflare Access** (Zero Trust, free for up to 50 users), so only
