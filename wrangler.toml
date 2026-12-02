@@ -1,9 +1,16 @@
 # Cloudflare Workers (free plan) + D1. Deployed automatically from GitHub via Workers Builds,
 # or manually with `npx wrangler deploy`.
-name = "enish-calendar"
+# Must match the Worker's name in the Cloudflare dashboard.
+name = "calendar"
 main = "src/worker.js"
 compatibility_date = "2026-11-01"
 workers_dev = true
+
+# Custom domain. Uncomment once enishcalender.tech is an *active* zone in this Cloudflare account
+# (see DEPLOY.md). While the domain isn't on Cloudflare, a deploy with this enabled fails.
+# routes = [
+#   { pattern = "enishcalender.tech", custom_domain = true },
+# ]
 
 [assets]
 directory = "./public"

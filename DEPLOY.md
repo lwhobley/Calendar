@@ -23,9 +23,30 @@ The D1 database `enish-calendar` already exists in the Cloudflare account. Its I
 
 From then on, every push to that branch redeploys automatically.
 
+## Custom domain: enishcalender.tech
+
+The Worker can only use the domain once the domain is managed by Cloudflare (free plan). Steps:
+
+1. **Add the domain to Cloudflare.** In the dashboard: **Add a domain** → `enishcalender.tech` → **Free** plan.
+   Cloudflare imports any existing DNS records (there are none yet) and shows **two nameservers**
+   (like `xxx.ns.cloudflare.com`).
+2. **Point the domain at those nameservers** where you bought it. Its nameservers are currently
+   `ns1–ns4.dns.host` (ClouDNS). In your registrar's control panel, replace them with the two Cloudflare ones.
+   This usually takes effect within an hour, sometimes up to 24 hours. Cloudflare emails you when the domain is **Active**.
+3. **Attach the domain to the app.** Either:
+   - uncomment the `routes` block in `wrangler.toml` and push (it deploys automatically), or
+   - in the dashboard, open the **calendar** Worker → **Settings → Domains & Routes → Add → Custom domain** → `enishcalender.tech`.
+
+   Cloudflare creates the DNS record and HTTPS certificate automatically. The site is then live at
+   **https://enishcalender.tech**.
+4. *(Optional)* **Send `www` to the main address.** Under the domain's **Rules → Redirect Rules**, use the
+   template *"Redirect from WWW to root"*.
+
+Everyone should then use `https://enishcalender.tech`. Sign-ins are tied to the address, so anyone who
+signed in on the `workers.dev` address signs in once more. Calendar-sync links made on the old address keep
+working. New ones made from **Sync to phone** use the new domain automatically.
+
 ### Optional
-- **Your own domain:** in the Worker, go to **Settings → Domains & Routes → Add → Custom domain** and enter e.g. `calendar.yourdomain.com`.
-  The domain must be on Cloudflare.
 - **Extra lock-down:** put the site behind **Cloudflare Access** (Zero Trust, free for up to 50 users), so only
   listed email addresses can even load the sign-in page.
 - **Backups:** D1 keeps 30 days of point-in-time history (**Storage & Databases → D1 → enish-calendar → Time Travel**).
