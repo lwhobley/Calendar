@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Enish Events</title>
-  <meta name="theme-color" content="#6d1b7b">
+  <meta name="theme-color" content="#1a0709">
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/icons/favicon-32.png" sizes="32x32" type="image/png">
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
@@ -21,8 +21,8 @@
 <body>
   <section id="signin" class="signin" hidden>
     <form id="login-form" class="signin-card">
-      <span class="logo" aria-hidden="true">E</span>
-      <h1>Enish Events</h1>
+      <img class="card-logo" src="/brand/enish-logo.png" alt="Enish" width="196" height="46">
+      <h1>Events</h1>
       <p class="muted">Management calendar — staff sign in</p>
       <label>Email<input name="email" type="email" autocomplete="username" required></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
@@ -32,7 +32,7 @@
       <p class="muted small">Need access? Ask an admin to create an account for you.</p>
     </form>
     <form id="forgot-form" class="signin-card" hidden>
-      <span class="logo" aria-hidden="true">E</span>
+      <img class="card-logo" src="/brand/enish-logo.png" alt="Enish" width="196" height="46">
       <h1>Forgot password?</h1>
       <p class="muted">Enter your email and we'll send you a link to choose a new password.</p>
       <label>Email<input name="email" type="email" autocomplete="username" required></label>
@@ -42,7 +42,7 @@
       <button class="link-btn" data-back type="button">Back to sign in</button>
     </form>
     <form id="token-form" class="signin-card" hidden>
-      <span class="logo" aria-hidden="true">E</span>
+      <img class="card-logo" src="/brand/enish-logo.png" alt="Enish" width="196" height="46">
       <h1 id="token-title">Choose your password</h1>
       <p class="muted" id="token-intro"></p>
       <input name="username" type="email" autocomplete="username" hidden>
@@ -53,7 +53,7 @@
       <button class="link-btn" data-back type="button">Back to sign in</button>
     </form>
     <form id="setup-form" class="signin-card" hidden>
-      <span class="logo" aria-hidden="true">E</span>
+      <img class="card-logo" src="/brand/enish-logo.png" alt="Enish" width="196" height="46">
       <h1>Welcome</h1>
       <p class="muted">No accounts exist yet. Create the first admin account. You can add the other managers afterwards.</p>
       <label>Your name<input name="name" autocomplete="name" required maxlength="120"></label>
@@ -67,9 +67,10 @@
   <div id="app" hidden>
   <header class="topbar">
     <div class="brand">
-      <span class="logo" aria-hidden="true">E</span>
+      <img class="brand-logo" src="/brand/enish-logo-light.png" alt="Enish" width="144" height="34">
+      <span class="brand-divider" aria-hidden="true"></span>
       <div>
-        <h1 id="cal-name">Enish Events</h1>
+        <h1 id="cal-name">Events</h1>
         <p class="sub">Management shared calendar</p>
       </div>
     </div>

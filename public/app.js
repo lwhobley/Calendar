@@ -170,7 +170,6 @@
     if (!s.user) return showSignin(s.needsSetup);
     state.config = await api('/api/config');
     document.body.classList.toggle('is-admin', state.config.user.role === 'admin');
-    $('#cal-name').textContent = state.config.calName;
     document.title = state.config.calName;
     $('#signin').hidden = true;
     $('#app').hidden = false;

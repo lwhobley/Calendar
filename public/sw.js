@@ -1,6 +1,6 @@
 // Enish Events service worker: offline app shell + push notifications.
-const CACHE = 'enish-shell-v1';
-const SHELL = ['/', '/styles.css', '/app.js', '/manifest.json', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];
+const CACHE = 'enish-shell-v2';
+const SHELL = ['/', '/styles.css', '/app.js', '/manifest.json', '/icons/icon-192.png', '/icons/apple-touch-icon.png', '/brand/enish-logo.png', '/brand/enish-logo-light.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

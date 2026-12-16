@@ -27,12 +27,13 @@ export function resendSender(apiKey, from, replyTo = null) {
 
 const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-function layout({ calName, heading, intro, button, link, footer, rows = [], changes = [], accent = '#c2185b', showLink = true }) {
+function layout({ calName, heading, intro, button, link, footer, rows = [], changes = [], accent = '#a3192b', showLink = true }) {
+  const logo = (() => { try { return `${new URL(link).origin}/brand/enish-logo-light.png`; } catch { return null; } })();
   const html = `<!doctype html><html><body style="margin:0;background:#f7eef3;font-family:Helvetica,Arial,sans-serif;color:#24121f">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f7eef3;padding:32px 12px"><tr><td align="center">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border-radius:18px;overflow:hidden">
-<tr><td style="background:#9c1a78;background:linear-gradient(120deg,#4a1580,#9c1a78 40%,#d81b60 68%,#f26a1b);padding:28px 32px;color:#ffffff">
-<div style="font-size:13px;letter-spacing:.12em;text-transform:uppercase;opacity:.85">${escHtml(calName)}</div>
+<tr><td style="background:#3d0a15;background:linear-gradient(120deg,#120607,#3d0a15 45%,#741326 80%,#a3192b);padding:26px 32px;color:#ffffff">
+${logo ? `<img src="${escHtml(logo)}" alt="ENISH" width="120" height="28" style="display:block;border:0;height:28px;width:auto;margin-bottom:12px;color:#c9a45c;font-weight:700;letter-spacing:.2em">` : ''}<div style="font-size:12px;letter-spacing:.18em;text-transform:uppercase;color:#c9a45c">${escHtml(calName)}</div>
 <div style="font-size:24px;font-weight:700;margin-top:6px">${escHtml(heading)}</div></td></tr>
 <tr><td style="padding:28px 32px;font-size:16px;line-height:1.55">
 ${intro.map((p) => `<p style="margin:0 0 14px">${escHtml(p)}</p>`).join('')}
@@ -42,9 +43,9 @@ ${rows.map(([k, v]) => `<tr><td style="padding:7px 12px;font-size:13px;color:#7a
 ${changes.length ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:6px 0 8px;border-collapse:collapse">
 ${changes.map(([k, a, b]) => `<tr><td style="padding:8px 10px 8px 0;font-size:13px;color:#7a6271;vertical-align:top;width:84px;border-bottom:1px solid #f0e4ea">${escHtml(k)}</td><td style="padding:8px 0;font-size:15px;border-bottom:1px solid #f0e4ea;white-space:pre-wrap"><span style="color:#9a8792;text-decoration:line-through">${escHtml(a)}</span><br><b>${escHtml(b)}</b></td></tr>`).join('')}
 </table>` : ''}
-<p style="margin:24px 0"><a href="${escHtml(link)}" style="display:inline-block;background:#c2185b;color:#ffffff;text-decoration:none;font-weight:700;padding:13px 26px;border-radius:10px">${escHtml(button)}</a></p>
+<p style="margin:24px 0"><a href="${escHtml(link)}" style="display:inline-block;background:#a3192b;color:#ffffff;text-decoration:none;font-weight:700;padding:13px 26px;border-radius:10px">${escHtml(button)}</a></p>
 ${showLink ? `<p style="margin:0 0 6px;font-size:13px;color:#7a6271">Or paste this link into your browser:</p>
-<p style="margin:0 0 18px;font-size:13px;word-break:break-all"><a href="${escHtml(link)}" style="color:#c2185b">${escHtml(link)}</a></p>` : ''}
+<p style="margin:0 0 18px;font-size:13px;word-break:break-all"><a href="${escHtml(link)}" style="color:#a3192b">${escHtml(link)}</a></p>` : ''}
 <p style="margin:0;font-size:13px;color:#7a6271">${escHtml(footer)}</p>
 </td></tr></table></td></tr></table></body></html>`;
   const text = [
@@ -103,7 +104,7 @@ export function eventEmail({ calName, actor, kind, ev, rows, changes, link }) {
       intro: [added ? `${actor} added a new event to the calendar.` : `${actor} made changes to this event:`],
       rows: added ? rows : [],
       changes: added ? [] : changes,
-      accent: CAT_COLORS[ev.category] || '#c2185b',
+      accent: CAT_COLORS[ev.category] || '#a3192b',
       button: 'Open in the calendar',
       link,
       showLink: false,
