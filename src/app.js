@@ -557,12 +557,17 @@ export function createApp({
   async function notifyStaff(c, kind, ev, changes = []) {
     if (!sendEmail) return;
     const actor = c.get('user');
+    // New events go to everyone, including whoever added them (so they see what the team got).
+    // Edits go to everyone except the person who made them.
+    const includeActor = kind === 'added';
     const recipients = await db.all(
       `SELECT u.id, u.name, u.email FROM users u LEFT JOIN user_prefs p ON p.user_id = u.id
-       WHERE u.id != ? AND COALESCE(p.notify_events, 1) = 1 AND u.password_hash NOT LIKE 'none$%'`, [actor.id]);
+       WHERE (u.id != ? OR ?) AND COALESCE(p.notify_events, 1) = 1 AND u.password_hash NOT LIKE 'none$%'`,
+      [actor.id, includeActor ? 1 : 0]);
     if (!recipients.length) return;
-    const msg = eventEmail({ calName, actor: actor.name, kind, ev, rows: eventRows(ev), changes, link: `${baseUrl(c)}/#day=${ev.start.slice(0, 10)}` });
+    const base = { calName, kind, ev, rows: eventRows(ev), changes, link: `${baseUrl(c)}/#day=${ev.start.slice(0, 10)}` };
     for (const r of recipients) {
+      const msg = eventEmail({ ...base, actor: r.id === actor.id ? 'You' : actor.name });
       try {
         await sendEmail({ to: { email: r.email, name: r.name }, ...msg });
       } catch (e) {

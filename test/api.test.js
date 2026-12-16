@@ -387,12 +387,18 @@ test('other staff are emailed when an event is added or edited', async () => {
     })).data.event;
     await waitFor(() => outbox.length >= 1);
     await new Promise((r) => setTimeout(r, 50));
-    assert.deepEqual(outbox.map((m) => m.to.email), ['ify@example.com'], 'not the author, not opted-out, not pending invitees');
-    assert.equal(outbox[0].subject, 'New event: Enish Experience');
-    assert.match(outbox[0].text, /Ada Admin added a new event/);
-    assert.match(outbox[0].text, /When: Fri 4 Dec 2026, 9pm – 1am/);
-    assert.match(outbox[0].text, /Repeats: Every Fri/);
-    assert.match(outbox[0].text, /https:\/\/cal\.example\/#day=2026-12-04/);
+    await waitFor(() => outbox.length >= 2);
+    await new Promise((r) => setTimeout(r, 50));
+    // New events: everyone including the author; not opted-out staff, not pending invitees.
+    assert.deepEqual(outbox.map((m) => m.to.email).sort(), [ADMIN.email, 'ify@example.com']);
+    const toIfy = outbox.find((m) => m.to.email === 'ify@example.com');
+    const toAuthor = outbox.find((m) => m.to.email === ADMIN.email);
+    assert.equal(toIfy.subject, 'New event: Enish Experience');
+    assert.match(toIfy.text, /Ada Admin added a new event/);
+    assert.match(toAuthor.text, /You added a new event/);
+    assert.match(toIfy.text, /When: Fri 4 Dec 2026, 9pm – 1am/);
+    assert.match(toIfy.text, /Repeats: Every Fri/);
+    assert.match(toIfy.text, /https:\/\/cal\.example\/#day=2026-12-04/);
 
     // Edit: only the changed fields are listed.
     outbox.length = 0;
