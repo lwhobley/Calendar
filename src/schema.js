@@ -58,6 +58,15 @@ export const SCHEMA = [
     user_id       INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     notify_events INTEGER NOT NULL DEFAULT 1
   )`,
+  // Phones/browsers that asked for push notifications (Web Push subscriptions).
+  `CREATE TABLE IF NOT EXISTS push_subscriptions (
+    endpoint   TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    p256dh     TEXT NOT NULL,
+    auth       TEXT NOT NULL,
+    device     TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
   `CREATE TABLE IF NOT EXISTS login_attempts (
     key   TEXT PRIMARY KEY,
     n     INTEGER NOT NULL DEFAULT 0,

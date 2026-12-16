@@ -5,7 +5,8 @@ import { toIcs } from './ics.js';
 import { SCHEMA } from './schema.js';
 import { hashPassword, verifyPassword, hmacSigner, randomToken, safeEqual, validatePassword, sha256 } from './crypto.js';
 import { inviteEmail, resetEmail, eventEmail } from './email.js';
-import { eventRows, eventChanges } from './format.js';
+import { eventRows, eventChanges, fmtWhen } from './format.js';
+import { generateVapidKeys, sendPush, isPushEndpoint } from './webpush.js';
 
 export const CATEGORIES = ['live-music', 'dj-night', 'brunch', 'dining', 'private-hire', 'sports', 'cultural', 'staff', 'other'];
 const STATUSES = ['confirmed', 'tentative', 'cancelled'];
@@ -37,10 +38,12 @@ export function createApp({
   db, sessionSecret, bootstrapAdmin, tz = 'Europe/London', calName = 'Enish Events', trustProxy = false,
   sendEmail = null, // async ({to, subject, html, text}) => void; null = email not configured
   appUrl = null, // base URL for links in emails; defaults to the address the request came in on
+  pushEndpointOk = isPushEndpoint, // which push-service URLs we will POST to (tests swap this)
 }) {
   // ---------- one-time initialisation (per process / Worker isolate) ----------
   let ready;
   let sign;
+  let vapid;
   const init = async () => {
     await db.batch(SCHEMA);
     if (!(await db.get('SELECT 1 AS x FROM venues LIMIT 1'))) {
@@ -52,6 +55,12 @@ export function createApp({
       secret = (await db.get("SELECT value FROM settings WHERE key = 'session_secret'")).value;
     }
     sign = await hmacSigner(secret);
+    // Web Push signing keys (VAPID): generated on first run and kept in the database.
+    if (!(await db.get("SELECT 1 AS x FROM settings WHERE key = 'vapid'"))) {
+      await db.run("INSERT OR IGNORE INTO settings (key, value) VALUES ('vapid', ?)", [JSON.stringify(await generateVapidKeys())]);
+    }
+    const v = JSON.parse((await db.get("SELECT value FROM settings WHERE key = 'vapid'")).value);
+    vapid = { ...v, subject: appUrl || 'mailto:calendar@enishcalender.tech' };
     if (bootstrapAdmin && (await userCount()) === 0) {
       const err = validatePassword(bootstrapAdmin.password) || (EMAIL_RE.test(bootstrapAdmin.email.trim()) ? null : 'ADMIN_EMAIL is not a valid email');
       if (err) throw new Error(`Cannot create first admin: ${err}`);
@@ -320,6 +329,55 @@ export function createApp({
     await setSession(c, await db.get('SELECT * FROM users WHERE id = ?', [me.id])); // others get signed out
     return c.json({ ok: true });
   });
+  // ---------- push notifications to phones (PWA) ----------
+  api.get('/push/config', async (c) => {
+    const { n } = await db.get('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?', [c.get('user').id]);
+    return c.json({ publicKey: vapid.publicKey, devices: n });
+  });
+  api.post('/push/subscribe', async (c) => {
+    const b = await body(c);
+    const sub = b.subscription || {};
+    const { p256dh, auth } = sub.keys || {};
+    if (!pushEndpointOk(String(sub.endpoint || ''))) throw new HttpError(400, 'Unsupported push service');
+    if (!/^[\w-]{80,100}$/.test(p256dh || '') || !/^[\w-]{16,32}$/.test(auth || '')) throw new HttpError(400, 'Invalid push subscription');
+    const device = String(b.device || '').slice(0, 120);
+    await db.run(
+      `INSERT INTO push_subscriptions (endpoint, user_id, p256dh, auth, device) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, device = excluded.device`,
+      [sub.endpoint, c.get('user').id, p256dh, auth, device]);
+    return c.json({ ok: true }, 201);
+  });
+  api.post('/push/unsubscribe', async (c) => {
+    const { endpoint } = await body(c);
+    await db.run('DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?', [String(endpoint || ''), c.get('user').id]);
+    return c.json({ ok: true });
+  });
+  api.post('/push/test', async (c) => {
+    const subs = await db.all('SELECT * FROM push_subscriptions WHERE user_id = ?', [c.get('user').id]);
+    if (!subs.length) throw new HttpError(400, 'Notifications are not turned on for any of your devices yet');
+    const r = await pushTo(subs, { title: calName, body: "Test notification: you'll get alerts like this when events are added or changed.", url: '/', tag: 'test' });
+    return c.json(r);
+  });
+
+  async function pushTo(subs, payload) {
+    let sent = 0, failed = 0;
+    for (const s of subs) {
+      try {
+        const r = await sendPush(s, payload, vapid, { topic: payload.tag });
+        if (r.ok) sent++;
+        else {
+          failed++;
+          if (r.gone) await db.run('DELETE FROM push_subscriptions WHERE endpoint = ?', [s.endpoint]);
+          else console.error(`push to ${new URL(s.endpoint).host} failed: ${r.status}`);
+        }
+      } catch (e) {
+        failed++;
+        console.error('push failed', e);
+      }
+    }
+    return { sent, failed };
+  }
+
   api.put('/me/prefs', async (c) => {
     const b = await body(c);
     if (typeof b.notifyEvents !== 'boolean') throw new HttpError(400, 'notifyEvents must be true or false');
@@ -555,11 +613,25 @@ export function createApp({
     return p;
   };
   async function notifyStaff(c, kind, ev, changes = []) {
-    if (!sendEmail) return;
     const actor = c.get('user');
     // New events go to everyone, including whoever added them (so they see what the team got).
     // Edits go to everyone except the person who made them.
     const includeActor = kind === 'added';
+
+    // Phone notifications: every device that turned them on.
+    const subs = await db.all(
+      `SELECT s.* FROM push_subscriptions s JOIN users u ON u.id = s.user_id WHERE (u.id != ? OR ?)`,
+      [actor.id, includeActor ? 1 : 0]);
+    if (subs.length) {
+      const where = [fmtWhen(ev), ev.venue_name].filter(Boolean).join(' · ');
+      const [k, , after] = changes[0] || [];
+      const payload = kind === 'added'
+        ? { title: `New event: ${ev.title}`, body: `${actor.name} added · ${where}` }
+        : { title: `Updated: ${ev.title}`, body: `${actor.name} changed ${k}: ${after}${changes.length > 1 ? ` (+${changes.length - 1} more)` : ''}` };
+      await pushTo(subs, { ...payload, url: `/#day=${ev.start.slice(0, 10)}`, tag: `event-${ev.id}` });
+    }
+
+    if (!sendEmail) return;
     const recipients = await db.all(
       `SELECT u.id, u.name, u.email FROM users u LEFT JOIN user_prefs p ON p.user_id = u.id
        WHERE (u.id != ? OR ?) AND COALESCE(p.notify_events, 1) = 1 AND u.password_hash NOT LIKE 'none$%'`,

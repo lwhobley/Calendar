@@ -5,6 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Enish Events</title>
   <meta name="theme-color" content="#6d1b7b">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icons/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Enish Events">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
@@ -90,6 +98,13 @@
       </div>
     </div>
   </section>
+
+  <div id="push-nudge" class="push-nudge" role="region" aria-label="Phone notifications" hidden>
+    <span class="nudge-icon" aria-hidden="true">📲</span>
+    <p id="push-nudge-text"></p>
+    <button class="btn primary" id="push-nudge-on" type="button">Turn on</button>
+    <button class="btn ghost icon" id="push-nudge-close" type="button" aria-label="Not now" title="Not now">×</button>
+  </div>
 
   <nav id="legend" class="legend" aria-label="Filter by category"></nav>
 
@@ -202,6 +217,15 @@
     <h4>Notifications</h4>
     <label class="check-row"><input type="checkbox" id="notify-events"> Email me when someone adds or changes an event</label>
     <p class="small muted" id="notify-note"></p>
+    <div class="push-box">
+      <div class="push-head"><span aria-hidden="true">📲</span><b>Phone notifications on this device</b></div>
+      <p class="small muted" id="push-status">Checking…</p>
+      <div class="push-actions">
+        <button class="btn primary" id="push-on" type="button" hidden>Turn on</button>
+        <button class="btn ghost" id="push-test" type="button" hidden>Send a test</button>
+        <button class="btn ghost" id="push-off" type="button" hidden>Turn off</button>
+      </div>
+    </div>
 
     <h4>Change password</h4>
     <form id="pw-form" class="stack">

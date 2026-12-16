@@ -188,6 +188,8 @@
     }
     await refresh();
     if (day) $('.day-panel')?.scrollIntoView({ block: 'nearest' });
+    if (location.hash === '#new') { history.replaceState(null, '', location.pathname); openEditor(null); }
+    setupPushOnBoot().catch(() => {});
   }
 
   async function loadVenues() {
@@ -623,8 +625,110 @@
     $('#pw-error').textContent = '';
     $('#notify-events').checked = state.config.notifyEvents;
     $('#notify-note').textContent = state.config.emailEnabled ? '' : "Email isn't switched on for the calendar yet, so nothing is sent for now.";
+    renderPushStatus();
     $('#account-dlg').showModal();
   });
+  // ---------- phone notifications (Web Push via the installed app) ----------
+  const ua = navigator.userAgent;
+  const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isStandalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const pushSupported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const swReady = 'serviceWorker' in navigator
+    ? navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).catch(() => null)
+    : Promise.resolve(null);
+  const deviceName = () => (isIOS ? (/iPad/.test(ua) ? 'iPad' : 'iPhone') : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : 'Browser');
+  const keyBytes = (b64) => Uint8Array.from(atob(b64.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
+
+  async function currentSub() {
+    if (!pushSupported) return null;
+    const reg = await swReady;
+    return reg ? reg.pushManager.getSubscription() : null;
+  }
+  // 'on' | 'off' | 'blocked' | 'ios-install' | 'unsupported'
+  async function pushState() {
+    if (isIOS && !isStandalone) return 'ios-install';
+    if (!pushSupported) return 'unsupported';
+    if (Notification.permission === 'denied') return 'blocked';
+    return (await currentSub()) && Notification.permission === 'granted' ? 'on' : 'off';
+  }
+  async function enablePush() {
+    if (isIOS && !isStandalone) { showInstallHelp(); return false; }
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { toast(perm === 'denied' ? 'Notifications are blocked for this site. Allow them in your browser or phone settings.' : 'Notifications were not turned on', true); return false; }
+    const reg = await swReady;
+    if (!reg) { toast("This browser can't receive notifications", true); return false; }
+    const { publicKey } = await api('/api/push/config');
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
+    try {
+      await api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON(), device: deviceName() } });
+    } catch (err) {
+      await sub.unsubscribe().catch(() => {}); // keep the browser and server in step
+      throw err;
+    }
+    lsSet('push-nudge', 'done');
+    toast("Notifications are on. You'll get an alert when events are added or changed.");
+    return true;
+  }
+  async function disablePush() {
+    const sub = await currentSub();
+    if (sub) {
+      await api('/api/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {});
+      await sub.unsubscribe();
+    }
+    toast('Notifications turned off on this device');
+  }
+  function showInstallHelp() {
+    alert('To get notifications on iPhone or iPad:\n\n1. Open enishcalender.tech in Safari.\n2. Tap the Share button, then "Add to Home Screen".\n3. Open Enish Events from your Home Screen and sign in.\n4. Tap the notifications prompt (or Account → Turn on).');
+  }
+  async function renderPushStatus() {
+    const s = await pushState();
+    const text = {
+      on: 'On. This device gets an alert whenever an event is added or changed.',
+      off: 'Off. Turn on to get an alert on this device when events are added or changed.',
+      blocked: 'Blocked. Notifications for this site are turned off in your browser or phone settings. Allow them there, then come back.',
+      'ios-install': 'On iPhone and iPad, add Enish Events to your Home Screen first (Share → Add to Home Screen), then open it from there to turn notifications on.',
+      unsupported: "This browser can't receive notifications. Try Chrome, Edge, Firefox or Safari.",
+    }[s];
+    $('#push-status').textContent = text;
+    $('#push-on').hidden = !(s === 'off' || s === 'ios-install');
+    $('#push-on').textContent = s === 'ios-install' ? 'How to add it' : 'Turn on';
+    $('#push-test').hidden = $('#push-off').hidden = s !== 'on';
+  }
+  $('#push-on').addEventListener('click', async () => { try { await enablePush(); } catch (err) { toast(err.message, true); } renderPushStatus(); });
+  $('#push-off').addEventListener('click', async () => { try { await disablePush(); } catch (err) { toast(err.message, true); } renderPushStatus(); });
+  $('#push-test').addEventListener('click', async () => {
+    try {
+      const r = await api('/api/push/test', { method: 'POST', body: {} });
+      toast(r.sent ? `Test sent to ${r.sent} device${r.sent > 1 ? 's' : ''}. It should arrive in a few seconds.` : "The test couldn't be delivered. Try turning notifications off and on again.", !r.sent);
+    } catch (err) { toast(err.message, true); }
+  });
+
+  // After sign-in: keep this device's subscription registered, and offer notifications once.
+  async function setupPushOnBoot() {
+    const s = await pushState();
+    if (s === 'on') {
+      const sub = await currentSub();
+      api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON(), device: deviceName() } }).catch(() => {});
+      return;
+    }
+    const dismissed = lsGet('push-nudge');
+    const isPhone = isIOS || /Android|Mobi/.test(ua);
+    if (dismissed || !(s === 'off' || (s === 'ios-install' && isPhone))) return;
+    $('#push-nudge-text').textContent = s === 'ios-install'
+      ? 'Get an alert on this iPhone when events are added: add Enish Events to your Home Screen (Share → Add to Home Screen).'
+      : 'Get an alert on this device whenever an event is added or changed.';
+    $('#push-nudge-on').textContent = s === 'ios-install' ? 'Show me how' : 'Turn on';
+    $('#push-nudge').hidden = false;
+  }
+  $('#push-nudge-on').addEventListener('click', async () => {
+    try { if (await enablePush()) $('#push-nudge').hidden = true; } catch (err) { toast(err.message, true); }
+  });
+  $('#push-nudge-close').addEventListener('click', () => { $('#push-nudge').hidden = true; lsSet('push-nudge', 'dismissed'); });
+  navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.type === 'open') location.href = e.data.url; });
+
   $('#notify-events').addEventListener('change', async (e) => {
     try {
       const r = await api('/api/me/prefs', { method: 'PUT', body: { notifyEvents: e.target.checked } });

@@ -421,6 +421,20 @@ input[type="color"] { padding: 2px; height: 38px; width: 48px; }
 .check-row { flex-direction: row !important; align-items: center; gap: 10px !important; font-size: 15px !important; color: var(--text) !important; cursor: pointer; }
 .check-row input { width: 18px; height: 18px; }
 
+/* ---------- phone notifications ---------- */
+.push-box { margin-top: 12px; padding: 12px 14px; border-radius: 14px; background: var(--grad-soft); }
+.push-head { display: flex; gap: 8px; align-items: center; }
+.push-box p { margin: 6px 0 10px; }
+.push-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.push-nudge {
+  display: flex; align-items: center; gap: 12px; margin: 0 28px 12px; padding: 10px 12px 10px 14px;
+  border-radius: 14px; background: var(--surface); border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  box-shadow: var(--shadow-sm); animation: panel-in .25s ease-out;
+}
+.push-nudge p { margin: 0; flex: 1; font-size: 14px; }
+.nudge-icon { font-size: 22px; }
+@media (max-width: 820px) { .push-nudge { margin: 0 16px 10px; flex-wrap: wrap; } .push-nudge p { flex-basis: calc(100% - 80px); } }
+
 /* ---------- sign-in extras ---------- */
 .link-btn { font: inherit; font-size: 14px; font-weight: 600; color: var(--accent); background: none; border: 0; padding: 2px; cursor: pointer; align-self: center; }
 .link-btn:hover { text-decoration: underline; }
