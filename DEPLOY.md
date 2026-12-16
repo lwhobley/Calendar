@@ -70,6 +70,20 @@ Until the key is added, the Staff screen gives you each person's sign-in link to
 - **Backups:** D1 keeps 30 days of point-in-time history (**Storage & Databases → D1 → enish-calendar → Time Travel**).
   For an offline copy: `npx wrangler d1 export enish-calendar --remote --output backup.sql`.
 
+## Phone app and notifications (nothing to set up)
+
+Each manager installs the calendar on their phone once:
+
+- **iPhone / iPad (iOS 16.4 or later):** open https://enishcalender.tech in **Safari**, tap **Share → Add to Home Screen**,
+  open **Enish Events** from the Home Screen, sign in, and tap **Turn on** when asked (or **Account → Phone notifications**).
+  On iPhone, notifications only work from the Home Screen app, not from a Safari tab.
+- **Android:** open the site in Chrome, tap **Install app** (or ⋮ → **Add to Home screen**), then **Turn on** notifications.
+- **Computer:** Chrome and Edge show an install icon in the address bar. Notifications also work straight from the browser tab.
+
+**Account → Send a test** checks a device. Alerts go out when an event is added (to everyone, including whoever
+added it) or edited (to everyone except the editor). The push signing keys (VAPID) are created automatically on first
+use and kept in the database. Phones that uninstall the app are removed automatically.
+
 ## Deploying from the command line instead
 
 ```bash
